@@ -207,6 +207,9 @@ def synthetic_listing() -> dict:
         ("vinyl-cache/apt/vinyl/debian-13-amd64/pool/main/v/vinyl-cache/vinyl-cache_42.3.7-1_amd64.deb", 900),
         ("vinyl-cache/apt/vinyl/debian-13-amd64/pool/main/v/vinyl-cache/vinyl-cache_42.3.7-2_amd64.deb", 950),
         ("vinyl-cache/apt/vinyl/debian-13-amd64/pool/main/v/vinyl-cache/od d <name>#?%é.deb", 12),
+        ("vinyl-cache/apt/varnish/debian-13-amd64/dists/stable/InRelease", 2048),
+        ("vinyl-cache/rpm/varnish/el10-x86_64/repodata/repomd.xml", 500),
+        ("vinyl-cache/rpm/varnish/el10-x86_64/Packages/varnish-42.3.7-1.x86_64.rpm", 4200),
         ("vinyl-cache/rpm/vinyl/el10-x86_64/repodata/repomd.xml", 500),
         ("vinyl-cache/rpm/vinyl/el10-x86_64/Packages/vinyl-cache-42.3.7-1.x86_64.rpm", 4200),
     ]
@@ -229,7 +232,24 @@ def test_site_generator() -> None:
            "an unpublished target gets no pages")
     home = pages["vinyl-cache/index.html"]
     expect('<a href="apt/vinyl/debian-13-amd64/">' in home, "the target table links a published target")
+    for family, label in (("varnish", "Varnish"), ("vinyl", "Vinyl")):
+        for directory in ("apt/" + family + "/debian-13-amd64/", "rpm/" + family + "/el10-x86_64/"):
+            expect(f'<a href="{directory}">Browse {label}</a>' in home,
+                   "each target links both published repository families")
     expect("not yet published" in home, "the target table marks a pending target")
+    routes = release.routes(root / "routes.tsv")
+    for family, label in (("varnish", "Varnish"), ("vinyl", "Vinyl")):
+        marker = f"apt/{family}/debian-13-amd64/dists/stable/InRelease"
+        partial = site.target_table(site.target_status(routes, {marker}))
+        other_label = "Vinyl" if family == "varnish" else "Varnish"
+        expect(f">Browse {label}</a>" in partial and f">Browse {other_label}</a>" not in partial,
+               "publication status is independent for each family")
+    reversed_listing = synthetic_listing()
+    reversed_listing["Contents"].reverse()
+    expect(site.build_pages(reversed_listing, routes, (root / "README.md").read_text(),
+                            (root / "site/page.html.tmpl").read_text(), {packages_key: stanza},
+                            armored_key_fingerprint(root / "keys/vcache-archive-keyring.asc")) == pages,
+           "repository pages do not depend on bucket listing order")
     pool = pages["vinyl-cache/apt/vinyl/debian-13-amd64/pool/main/v/vinyl-cache/index.html"]
     expect('href="od%20d%20%3Cname%3E%23%3F%25%C3%A9.deb"' in pool, "file names are quoted per segment")
     expect(">od d &lt;name&gt;#?%é.deb<" in pool, "file names are escaped for display")
@@ -242,6 +262,9 @@ def test_site_generator() -> None:
     rpm = pages["vinyl-cache/rpm/vinyl/el10-x86_64/index.html"]
     expect("NVRA" in rpm and 'href="Packages/vinyl-cache-42.3.7-1.x86_64.rpm"' in rpm,
            "the RPM table is labelled NVRA and links its packages")
+    varnish_rpm = pages["vinyl-cache/rpm/varnish/el10-x86_64/index.html"]
+    expect("NVRA" in varnish_rpm and 'href="Packages/varnish-42.3.7-1.x86_64.rpm"' in varnish_rpm,
+           "both RPM families get package summaries when they share a target")
     expect(site.parse_rpm_filename("vinyl-cache-42.3.7-1.x86_64.rpm") ==
            {"name": "vinyl-cache", "version": "42.3.7", "release": "1", "arch": "x86_64"},
            "RPM filenames parse as NVRA")

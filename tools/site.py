@@ -19,6 +19,7 @@ RESERVED = "index.html"
 # Documentation lives in Git, not in the bucket, so relative README links have
 # to point somewhere a reader of the published page can actually follow.
 GITHUB_BLOB = "https://github.com/boffinate/vcache-repository/blob/main/"
+FAMILIES = {"varnish": "Varnish", "vinyl": "Vinyl"}
 MARKERS = {"deb": ("apt", "dists/stable/InRelease"), "rpm": ("rpm", "repodata/repomd.xml")}
 BINARY_PACKAGES_RE = re.compile(r"^apt/([^/]+)/([^/]+)/dists/stable/main/binary-[^/]+/Packages$")
 FINGERPRINT_RE = re.compile(r"\b[0-9A-F]{40}\b")
@@ -254,23 +255,20 @@ def parse_rpm_filename(name: str) -> dict[str, str]:
 
 
 def target_status(routes_table: dict[str, dict[str, str]], keys: set[str]) -> list[dict]:
-    families: dict[tuple[str, str], str] = {}
-    for key in keys:
-        for fmt, (root, marker) in MARKERS.items():
-            suffix = "/" + marker
-            if key.startswith(root + "/") and key.endswith(suffix):
-                family, separator, target = key[len(root) + 1:-len(suffix)].partition("/")
-                if separator and family and "/" not in target:
-                    families[(fmt, target)] = family
     rows = []
     for target, route in routes_table.items():
         fmt = route["format"]
-        family = families.get((fmt, target))
+        root, marker = MARKERS[fmt]
+        paths = {
+            family: f"{root}/{family}/{target}/"
+            for family in FAMILIES
+            if f"{root}/{family}/{target}/{marker}" in keys
+        }
         rows.append({
             "target": target,
             "format": fmt,
             "arch": route["arch"],
-            "path": f"{MARKERS[fmt][0]}/{family}/{target}/" if family else "",
+            "paths": paths,
         })
     return rows
 
@@ -288,17 +286,21 @@ def table(headers: list[str], rows: list[list[str]]) -> str:
 def target_table(rows: list[dict]) -> str:
     lines = []
     for row in rows:
-        if row["path"]:
-            link = f'<a href="{attribute(quote_path(row["path"].rstrip("/"), directory=True))}">browse</a>'
-        else:
-            link = '<span class="pending">not yet published</span>'
+        links = []
+        for family, label in FAMILIES.items():
+            path = row["paths"].get(family)
+            if path:
+                link = f'<a href="{attribute(quote_path(path.rstrip("/"), directory=True))}">Browse {label}</a>'
+            else:
+                link = '<span class="pending">not yet published</span>'
+            links.append(f"<td>{link}</td>")
         lines.append([
             f'<td class="name path">{html.escape(row["target"])}</td>',
             f'<td>{html.escape(row["format"])}</td>',
             f'<td>{html.escape(row["arch"])}</td>',
-            f"<td>{link}</td>",
+            *links,
         ])
-    return "<h2>Targets</h2>\n" + table(["Target", "Format", "Architecture", "Repository"], lines)
+    return "<h2>Targets</h2>\n" + table(["Target", "Format", "Architecture", *FAMILIES.values()], lines)
 
 
 def deb_table(stanzas: list[dict[str, str]]) -> str:
@@ -375,12 +377,13 @@ def build_pages(listing: dict, routes_table: dict[str, dict[str, str]], readme: 
             raise SiteError(f"not a binary Packages object: {key}")
         extras[f"apt/{match.group(1)}/{match.group(2)}/"] = deb_table(parse_packages(text))
     for row in rows:
-        if row["format"] != "rpm" or not row["path"]:
+        if row["format"] != "rpm":
             continue
-        node = tree.get(row["path"] + "Packages/")
-        if node:
-            extras[row["path"]] = rpm_table(
-                [{"name": entry["path"].split("/")[-1], "size": entry["size"]} for entry in node["files"]])
+        for path in row["paths"].values():
+            node = tree.get(path + "Packages/")
+            if node:
+                extras[path] = rpm_table(
+                    [{"name": entry["path"].split("/")[-1], "size": entry["size"]} for entry in node["files"]])
 
     pages = {PREFIX + RESERVED: render(template, readme_title(readme),
                                        render_markdown(readme) + "\n" + target_table(rows))}
