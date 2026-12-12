@@ -1,6 +1,6 @@
 # Varnish Cache and Vinyl Cache package repository
 
-This repository provides signed Debian and RPM packages for Varnish Cache 9.0.3, Vinyl Cache 9.1.1, and compatible VMODs. Packages are available for:
+This repository provides signed Debian and RPM packages for Varnish Cache 9.1.1, Vinyl Cache 9.1.1, and compatible VMODs. Packages are available for:
 
 - Debian 13 on amd64 and arm64
 - Ubuntu 26.04 on amd64 and arm64
