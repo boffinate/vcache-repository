@@ -33,12 +33,16 @@ def group_of(url: str) -> str | None:
 
 
 def batches(urls: list[str]) -> list[list[str]]:
-    ordered = sorted(set(urls))
-    out = [ordered[start:start + BATCH_LIMIT] for start in range(0, len(ordered), BATCH_LIMIT)]
-    for current, following in zip(out, out[1:]):
-        boundary = group_of(current[-1])
-        if boundary is not None and boundary == group_of(following[0]):
-            raise PurgeError(f"purge batch boundary splits {boundary}")
+    groups: dict[str, list[str]] = {}
+    for url in sorted(set(urls)):
+        groups.setdefault(group_of(url) or url, []).append(url)
+    out: list[list[str]] = []
+    for prefix, group in groups.items():
+        if len(group) > BATCH_LIMIT:
+            raise PurgeError(f"metadata group exceeds purge batch limit: {prefix}")
+        if not out or len(out[-1]) + len(group) > BATCH_LIMIT:
+            out.append([])
+        out[-1].extend(group)
     return out
 
 

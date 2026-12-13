@@ -16,6 +16,7 @@ from pathlib import Path
 
 PRODUCER_REPO = "boffinate/vcache-packaging"
 API_ROOT = "https://api.github.com"
+LEGACY_MANIFESTS = Path(__file__).parents[1] / "legacy-manifests.tsv"
 TAG_RE = re.compile(r"^(vinyl|varnish)-([0-9]+\.[0-9]+\.[0-9]+)-r([1-9][0-9]*)$")
 SHA_RE = re.compile(r"^([0-9a-f]{64})  ([^/\r\n]+)$")
 REV_RE = re.compile(r"^[1-9][0-9]*$")
@@ -55,12 +56,39 @@ def route_for_tag(tag: str, table: dict[str, dict[str, str]]) -> tuple[str, str,
     return family, engine_version, revision, target, table[target]
 
 
+def legacy_manifest(tag: str, publish_mode: str) -> str | None:
+    if publish_mode not in ("current", "archive"):
+        raise ValidationError(f"invalid publish mode: {publish_mode}")
+    for line in LEGACY_MANIFESTS.read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        source_tag, digest = line.split("\t")
+        if tag == source_tag:
+            if publish_mode != "archive":
+                raise ValidationError("pinned legacy releases require archive mode")
+            return digest
+    return None
+
+
+def producer_source(tag: str, route_file: Path, publish_mode: str) -> tuple[str, str | None]:
+    family, version, _, target, _ = route_for_tag(tag, routes(route_file))
+    pin = legacy_manifest(tag, publish_mode)
+    if pin is not None:
+        return f"{family}-{version}-{target}", pin
+    return tag, None
+
+
 def sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def validate_legacy_manifest(path: Path, digest: str) -> None:
+    if not path.is_file() or sha256(path) != digest:
+        raise ValidationError("legacy SHA256SUMS does not match the pinned digest")
 
 
 def checksum_map(stage: Path) -> dict[str, str]:
@@ -161,9 +189,12 @@ def package_revision(meta: dict[str, str], family: str, engine_version: str, fmt
     return revision
 
 
-def validate_stage(stage: Path, tag: str, route_file: Path) -> None:
+def validate_stage(stage: Path, tag: str, route_file: Path, publish_mode: str = "current") -> None:
     table = routes(route_file)
     family, engine_version, tag_revision, target, route = route_for_tag(tag, table)
+    pin = legacy_manifest(tag, publish_mode)
+    if pin is not None:
+        validate_legacy_manifest(stage / "SHA256SUMS", pin)
     digests = checksum_map(stage)
     package_paths = sorted(stage / name for name in digests)
     if any(p.suffix != ("." + route["format"]) for p in package_paths):
@@ -213,35 +244,44 @@ def fetch_asset(url: str, destination: Path) -> None:
             output.write(block)
 
 
-def fetch(tag: str, stage: Path, route_file: Path) -> None:
-    table = routes(route_file)
-    route_for_tag(tag, table)
+def fetch(tag: str, stage: Path, route_file: Path, publish_mode: str = "current") -> None:
+    producer_tag, pin = producer_source(tag, route_file, publish_mode)
     if stage.exists() and any(stage.iterdir()):
         raise ValidationError("release stage must be empty")
-    release = api_json(f"/repos/{PRODUCER_REPO}/releases/tags/{urllib.parse.quote(tag, safe='')}")
-    if release.get("tag_name") != tag:
+    release = api_json(f"/repos/{PRODUCER_REPO}/releases/tags/{urllib.parse.quote(producer_tag, safe='')}")
+    if release.get("tag_name") != producer_tag:
         raise ValidationError("release tag does not match requested source tag")
-    if release.get("draft") is not False or release.get("prerelease") is not False or release.get("immutable") is not True:
+    if release.get("draft") is not False or release.get("prerelease") is not False:
+        raise ValidationError("release must be non-draft and non-prerelease")
+    if pin is None and release.get("immutable") is not True:
         raise ValidationError("release must be immutable, non-draft, and non-prerelease")
     assets = release.get("assets", [])
     if any(asset.get("state") != "uploaded" for asset in assets):
         raise ValidationError("release contains an asset that is not uploaded")
     names = [asset.get("name", "") for asset in assets]
     validate_asset_names(names)
+    if "SHA256SUMS" not in names:
+        raise ValidationError("SHA256SUMS is missing")
     stage.mkdir(parents=True, exist_ok=True)
+    if pin is not None:
+        manifest = next(asset for asset in assets if asset["name"] == "SHA256SUMS")
+        fetch_asset(manifest["url"], stage / "SHA256SUMS")
+        validate_legacy_manifest(stage / "SHA256SUMS", pin)
     for asset in assets:
         name = asset["name"]
+        if pin is not None and name == "SHA256SUMS":
+            continue
         fetch_asset(asset["url"], stage / name)
+    validate_stage(stage, tag, route_file, publish_mode)
     (stage / ".source-tag").write_text(tag + "\n")
-    validate_stage(stage, tag, route_file)
     (stage / ".validated").write_text("ok\n")
 
 
-def verify_command(stage: Path, route_file: Path) -> None:
+def verify_command(stage: Path, route_file: Path, publish_mode: str = "current") -> None:
     marker = stage / ".source-tag"
     if not marker.is_file() or not (stage / ".validated").is_file():
         raise ValidationError("stage is missing validated handoff markers")
-    validate_stage(stage, marker.read_text().strip(), route_file)
+    validate_stage(stage, marker.read_text().strip(), route_file, publish_mode)
 
 
 def describe(stage: Path, route_file: Path) -> None:
@@ -252,18 +292,24 @@ def describe(stage: Path, route_file: Path) -> None:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("fetch", "verify", "describe"))
+    parser.add_argument("command", choices=("fetch", "verify", "describe", "producer"))
     parser.add_argument("--tag")
-    parser.add_argument("--stage", type=Path, required=True)
+    parser.add_argument("--stage", type=Path)
     parser.add_argument("--routes", type=Path, default=Path(__file__).parents[1] / "routes.tsv")
     args = parser.parse_args(argv)
+    if args.command in ("producer", "fetch") and not args.tag:
+        parser.error(f"{args.command} requires --tag")
+    if args.command != "producer" and args.stage is None:
+        parser.error(f"{args.command} requires --stage")
+    publish_mode = os.environ.get("PUBLISH_MODE", "current")
     try:
-        if args.command == "fetch":
-            if not args.tag:
-                parser.error("fetch requires --tag")
-            fetch(args.tag, args.stage, args.routes)
+        if args.command == "producer":
+            producer_tag, pin = producer_source(args.tag, args.routes, publish_mode)
+            print(f"{producer_tag}\t{pin or ''}")
+        elif args.command == "fetch":
+            fetch(args.tag, args.stage, args.routes, publish_mode)
         elif args.command == "verify":
-            verify_command(args.stage, args.routes)
+            verify_command(args.stage, args.routes, publish_mode)
         else:
             describe(args.stage, args.routes)
     except ValidationError as exc:

@@ -1,12 +1,14 @@
 # Varnish Cache and Vinyl Cache package repository
 
-This repository provides signed Debian and RPM packages for Varnish Cache 9.1.1, Vinyl Cache 9.1.1, and compatible VMODs. Packages are available for:
+The current repositories provide signed Debian and RPM packages for Varnish Cache 9.1.1, Vinyl Cache 9.1.1 and compatible VMODs. We publish packages for these systems.
 
 - Debian 13 on amd64 and arm64
 - Ubuntu 26.04 on amd64 and arm64
 - Enterprise Linux 10 on x86_64 and aarch64
 
-Browse the published repositories, including the current package list for each target, at `https://packages.boffinate.com/vinyl-cache/`.
+Open [Targets](https://packages.boffinate.com/vinyl-cache/#targets) and choose your system, architecture and engine. **Current** follows new releases. To stay on an older build, choose its version and revision under **Releases**. For example, `9.1.0-r4` means engine 9.1.0, package revision 4. Only builds listed there have a fixed repository for that target.
+
+VMODs depend on the exact engine build. Choose the repository that matches your installed engine to add a VMOD without upgrading. A fixed repository keeps that package set and receives no later fixes. Switching repositories does not downgrade installed packages or prevent updates from other configured sources.
 
 Read the [package release notes](CHANGELOG.md) for new or retired packages, compatibility changes, and actions to take before upgrading. Changes marked Unreleased are not yet published.
 
@@ -20,12 +22,13 @@ AED8146A22F2973E48AE6A1118361320BD4BACCD
 
 ## Debian 13 and Ubuntu 26.04
 
-Choose the target that matches your distribution and architecture: `debian-13-amd64`, `debian-13-arm64`, `ubuntu-26.04-amd64`, or `ubuntu-26.04-arm64`. Set `family` to `varnish` or `vinyl`, set `target` to the matching value, then run:
+Choose `debian-13-amd64`, `debian-13-arm64`, `ubuntu-26.04-amd64` or `ubuntu-26.04-arm64`. Set `family` to `varnish` or `vinyl`. Leave `release` empty for current packages or set it to the release ID shown for your target before running the setup commands.
 
 ~~~sh
 url=https://packages.boffinate.com/vinyl-cache
 family=vinyl
 target=debian-13-amd64
+release=
 fingerprint=AED8146A22F2973E48AE6A1118361320BD4BACCD
 
 sudo apt-get update
@@ -34,17 +37,17 @@ sudo install -d -m 0755 /etc/apt/keyrings
 curl -fsS "$url/vcache-archive-keyring.asc" -o /tmp/vcache-archive-keyring.asc
 test "$(gpg --show-keys --with-colons /tmp/vcache-archive-keyring.asc | awk -F: '$1 == "fpr" {print $10; exit}')" = "$fingerprint"
 sudo install -m 0644 /tmp/vcache-archive-keyring.asc /etc/apt/keyrings/vcache-archive-keyring.asc
-sudo curl -fsS "$url/apt/$family/$target/vcache-$family.sources" -o /etc/apt/sources.list.d/vcache.sources
-sudo apt-get update
+repo="$url/apt/$family/$target${release:+/releases/$release}"
+sudo curl -fsS "$repo/vcache-$family.sources" -o /etc/apt/sources.list.d/vcache.sources && sudo apt-get update
 ~~~
 
-Install Vinyl Cache:
+For current Vinyl Cache, install the engine by name. For a fixed release, use the exact version on its target page.
 
 ~~~sh
 sudo apt-get install -y vinyl-cache
 ~~~
 
-Or, with `family=varnish`, install Varnish Cache:
+With `family=varnish`, install current Varnish Cache the same way.
 
 ~~~sh
 sudo apt-get install -y varnish
@@ -57,37 +60,44 @@ sudo apt-get install -y vinyl-cache-dev vinyl-vmod-cachetag
 apt-cache search '^(vinyl|varnish)-vmod-'
 ~~~
 
-Install any VMOD you need by name. VMOD packages depend on the matching engine package version, so let APT upgrade them together.
+If another repository supplies the same package, check `apt-cache policy PACKAGE` and select the version in the release table with `sudo apt-get install PACKAGE=VERSION`. For example, with the Vinyl `9.1.0-r4` repository enabled, you can install the engine and add cachetag later.
+
+~~~sh
+sudo apt-get install vinyl-cache=9.1.0-4
+sudo apt-get install vinyl-vmod-cachetag=1.0.3-1~vinyl9.1.0.4
+~~~
 
 ## Enterprise Linux 10
 
-The RPM repository is available for x86_64 and aarch64. Set `family` to `varnish` or `vinyl`; its configuration uses your system's architecture automatically.
+The RPM repository supports x86_64 and aarch64. Set `family` to `varnish` or `vinyl`. Leave `release` empty to follow current packages or set it to the release ID shown for your architecture.
 
 ~~~sh
 url=https://packages.boffinate.com/vinyl-cache
 family=vinyl
+release=
 fingerprint=AED8146A22F2973E48AE6A1118361320BD4BACCD
 
 sudo dnf install -y ca-certificates curl-minimal gnupg2
 curl -fsS "$url/vcache-archive-keyring.asc" -o /tmp/vcache-archive-keyring.asc
 test "$(gpg --show-keys --with-colons /tmp/vcache-archive-keyring.asc | awk -F: '$1 == "fpr" {print $10; exit}')" = "$fingerprint"
 sudo install -m 0644 /tmp/vcache-archive-keyring.asc /etc/pki/rpm-gpg/vcache-archive-keyring.asc
-sudo curl -fsS "$url/rpm/$family/vcache-$family.repo" -o /etc/yum.repos.d/vcache.repo
+repo="$url/rpm/$family${release:+/el10-$(uname -m)/releases/$release}"
+sudo curl -fsS "$repo/vcache-$family.repo" -o /etc/yum.repos.d/vcache.repo
 grep -qx 'gpgcheck=1' /etc/yum.repos.d/vcache.repo
 grep -qx 'repo_gpgcheck=1' /etc/yum.repos.d/vcache.repo
 sudo dnf install -y epel-release
-sudo dnf makecache
+sudo dnf makecache --refresh
 ~~~
 
 EPEL is required because the Vinyl Cache RPMs use `jemalloc` and `libunwind` from EPEL. Install `epel-release` in its own transaction before refreshing metadata, as shown above.
 
-Install Vinyl Cache:
+For current Vinyl Cache, install the engine by name. For a fixed release, use the exact version on its target page.
 
 ~~~sh
 sudo dnf install -y vinyl-cache
 ~~~
 
-Or, with `family=varnish`, install Varnish Cache:
+With `family=varnish`, install current Varnish Cache the same way.
 
 ~~~sh
 sudo dnf install -y varnish
@@ -100,7 +110,16 @@ sudo dnf install -y vinyl-cache-devel vinyl-vmod-cachetag
 dnf search vmod
 ~~~
 
+With the Vinyl `9.1.0-r4` repository enabled, select the version and release from the package table to install that build and its matching cachetag package.
+
+~~~sh
+sudo dnf install vinyl-cache-9.1.0-4.el10
+sudo dnf install vinyl-vmod-cachetag-1.0.3-1.vinyl9.1.0.4.el10
+~~~
+
 ## Updates and removal
+
+To resume updates, repeat setup for the same family and target with `release=` empty. Replace the existing configuration file so that you have only one repository enabled for that family. Check the package release notes before upgrading the engine and its VMODs together.
 
 Use your normal package-manager upgrade command to receive signed updates:
 

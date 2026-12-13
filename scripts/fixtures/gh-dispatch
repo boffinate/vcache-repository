@@ -3,18 +3,34 @@ set -euo pipefail
 [[ $1 == api ]] || { echo "unexpected gh command: $*" >&2; exit 1; }
 shift
 path=
+query=
 for arg in "$@"; do
   [[ $arg == repos/* || $arg == user ]] && path=$arg
+  [[ $arg == select\(* ]] && query=$arg
 done
 [[ -n $path ]] || exit 1
 if [[ $path == user ]]; then printf 'tester\n'; exit 0; fi
 if [[ $path == *'/releases/tags/'* ]]; then
-  [[ ${FAKE_IMMUTABLE:-true} == true ]] || exit 1
-  printf '%s\n' "${path##*/}"
+  tag=${path##*/}
+  [[ $query == *'.draft == false'* && $query == *'.prerelease == false'* ]] || exit 1
+  [[ ${FAKE_LIVE:-true} == true ]] || exit 1
+  if [[ $query == *'.immutable == true'* ]]; then
+    [[ ${FAKE_IMMUTABLE:-true} == true && $tag =~ -r[0-9]+- ]] || exit 1
+  else
+    case $tag in
+      vinyl-9.1.0-debian-13-amd64) digest=3e187a53b80f093888ef6667ff7032c73ed5d47e78507a30d6826ab6ea0dd33e ;;
+      vinyl-9.1.0-ubuntu-26.04-amd64) digest=8f91c60baeda55ebf0f35ffba8f9a2fef4daf27726d44cb7a62bfcddefbddc56 ;;
+      *) exit 1 ;;
+    esac
+    [[ $query == *'.name == "SHA256SUMS"'* && $query == *'.state == "uploaded"'* ]] || exit 1
+    [[ $query == *".digest == \"sha256:${FAKE_DIGEST:-$digest}\""* ]] || exit 1
+  fi
+  printf '%s\n' "$tag"
   exit 0
 fi
 if [[ $path == *'/git/ref/tags/'* ]]; then
   tag=${path##*/}
+  if [[ ${FAKE_IMMUTABLE:-true} == false && $tag =~ -r[0-9]+- ]]; then exit 1; fi
   sha=1111111111111111111111111111111111111111
   [[ ${FAKE_MIXED:-0} == 1 && $tag == *ubuntu* ]] && sha=2222222222222222222222222222222222222222
   printf 'commit\t%s\n' "$sha"

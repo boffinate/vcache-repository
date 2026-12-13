@@ -82,20 +82,44 @@ The README links these notes from both GitHub and the generated repository site.
 The quick path is the maintainer driver, which needs an authenticated `gh` CLI on a maintainer host:
 
 ~~~sh
-scripts/dispatch-publish.sh --release vinyl-9.0.1 --revision 9
-scripts/dispatch-publish.sh --release vinyl-9.0.1 --revision 9 el10-x86_64
-scripts/dispatch-publish.sh --release vinyl-9.0.1 --revision 9 --dry-run
+scripts/dispatch-publish.sh --release vinyl-9.1.1 --revision 3
+scripts/dispatch-publish.sh --release vinyl-9.1.1 --revision 3 el10-x86_64
+scripts/dispatch-publish.sh --release vinyl-9.1.1 --revision 3 --dry-run
 ~~~
 
-The first form publishes the explicitly selected engine revision to every `routes.tsv` target; the second restricts it to the named targets; `--dry-run` prints the planned dispatches without starting anything. The driver derives every `source_tag` from the engine, revision and target. Before dispatching, it requires every selected release to be immutable and every tag to resolve to the same packaging commit. Missing targets or mixed commits stop the wave; it never substitutes another revision. After a confirmation prompt it dispatches `publish.yml` one target at a time, because the publication concurrency group retains only one pending run, approves each run's `production` gate through the API as the maintainer running it, and stops at the first failure so the recovery procedure below can be applied before the wave continues. Pass `--no-approve` to keep the browser approval step instead. The driver reaches only what `publish.yml` publishes; a future AUR lane will not flow through it.
+The first form selects every target in `routes.tsv`. The second restricts publication to the named targets. Use `--dry-run` to check the release and print planned dispatches without starting a workflow. The driver derives each `source_tag` from the engine, revision and target. It checks that all selected producer tags resolve to the same packaging commit. A missing target or mixed commits stop the wave.
 
-Dispatching by hand remains supported: dispatch `publish.yml` from `main` with a `source_tag`, such as `vinyl-9.0.1-r9-debian-13-amd64`, wait for the protected environment approval, and let `fetch`, `publish`, and `smoke` succeed before starting the next target. A `source_tag` contains the producer's engine id, positive package revision, and one target id from the first column of `routes.tsv`. Unrevisioned or mutable releases are rejected. The workflow fetches and validates assets from the fixed `boffinate/vcache-packaging` producer repository before the protected signing job starts.
+After confirmation the driver dispatches one target at a time because the workflow concurrency group retains only one pending run. The driver approves each production gate as the maintainer running it and stops at the first failure. Pass `--no-approve` to approve through the browser. To dispatch by hand, run `publish.yml` from `main` with the same `source_tag` and `publish_mode` shown by the dry run. Wait for `fetch`, `publish` and `smoke` to succeed before starting another target.
+
+The default mode, `current`, publishes a fixed repository for the selected build and updates the existing default URL. It rejects versions or revisions older than those in the default repository. Use `--archive-only` (workflow mode `archive`) to add or repair a fixed repository without touching the default packages, configuration or metadata. Both modes update the website. The workflow verifies the fixed repository in a clean client. Current mode also verifies the default repository in a separate client.
 
 For APT, the workflow uses `reprepro` to sign `Release`, `Release.gpg`, and `InRelease`. For RPM, it signs package payloads with `rpmsign` and repository metadata with a detached OpenPGP signature. Published RPM configuration requires both `gpgcheck=1` and `repo_gpgcheck=1`.
 
+## Seed the release archives
+
+Start by publishing the current build of each engine again. Confirm that the live version and revision still match the commands below. This creates the fixed repository for the current build and records `current-release`. Test one APT and one RPM target first by appending their target IDs, then select the remaining targets. Run each command with `--dry-run` before publication.
+
+~~~sh
+scripts/dispatch-publish.sh --release vinyl-9.1.1 --revision 3
+scripts/dispatch-publish.sh --release varnish-9.1.1 --revision 3
+~~~
+
+For older builds, publish only their fixed repositories. The four legacy releases below predate immutable producer tags. The driver checks the published manifest digest against `legacy-manifests.tsv`. Fetch and signing both verify the actual manifest bytes against that pin. Review the pins before the first publication. If a digest changes, stop and investigate. Leave the existing pin intact.
+
+~~~sh
+scripts/dispatch-publish.sh --archive-only --release vinyl-9.1.0 --revision 4
+scripts/dispatch-publish.sh --archive-only --release varnish-9.1.0 --revision 3
+scripts/dispatch-publish.sh --archive-only --release vinyl-9.0.1 --revision 7
+scripts/dispatch-publish.sh --archive-only --release varnish-9.0.4 --revision 3
+~~~
+
+The revision must match the engine on the client. For example, Vinyl 9.0.1 revision 7 VMODs cannot satisfy an installation of revision 6. Earlier payloads may still appear in storage. Do not rebuild signed indexes from a directory listing. Only publish a complete set that the producer and distributor can verify. Pinned RPM backfills sign the verified producer files in their own fixed root because some earlier VMODs in the default pool have different build headers under the same filenames.
+
+After each run, check the target's Releases links, the fixed configuration URL, and the installed versions in the smoke logs. Confirm the default is unchanged after an archive run. A site rebuild alone cannot make an old release installable.
+
 ## Recover from a failed publication
 
-It is safe to dispatch the workflow again with the same `source_tag`. A failed job may have uploaded immutable package payloads. A retry checks and reuses only byte-identical Debian payloads, or RPMs with the same NEVRA, header digest, payload digest, and archive-key signature. It rebuilds and republishes the mutable repository metadata.
+Retry the same `source_tag` with the same `publish_mode`. A failed job may have reserved the package set or uploaded some immutable payloads. A retry checks the full input set against `producer-SHA256SUMS` and reuses only identical Debian payloads or RPMs with the same NEVRA, header digest, payload digest and archive key signature. It rebuilds and republishes the mutable repository metadata.
 
 Do not delete or manually replace objects to recover from a failed publication. If a retry reports an immutable package collision, leave the repository object in place. Correct the producer input, publish a new positive package revision, and dispatch using the new producer release tag.
 

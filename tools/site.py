@@ -21,7 +21,14 @@ RESERVED = "index.html"
 GITHUB_BLOB = "https://github.com/boffinate/vcache-repository/blob/main/"
 FAMILIES = {"varnish": "Varnish", "vinyl": "Vinyl"}
 MARKERS = {"deb": ("apt", "dists/stable/InRelease"), "rpm": ("rpm", "repodata/repomd.xml")}
-BINARY_PACKAGES_RE = re.compile(r"^apt/([^/]+)/([^/]+)/dists/stable/main/binary-[^/]+/Packages$")
+SIGNED_FILES = {
+    "deb": ("dists/stable/Release", "dists/stable/Release.gpg", "dists/stable/InRelease"),
+    "rpm": ("repodata/repomd.xml", "repodata/repomd.xml.asc"),
+}
+CLIENT_EXTENSION = {"deb": "sources", "rpm": "repo"}
+CURRENT_RELEASE = "current-release"
+RPM_INDEX = "rpm-packages.tsv"
+RELEASE_ID_RE = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)-r([1-9][0-9]*)")
 FINGERPRINT_RE = re.compile(r"\b[0-9A-F]{40}\b")
 MD5_RE = re.compile(r"^[0-9a-f]{32}$")
 
@@ -254,7 +261,8 @@ def parse_rpm_filename(name: str) -> dict[str, str]:
     return {"name": package, "version": version, "release": revision, "arch": arch}
 
 
-def target_status(routes_table: dict[str, dict[str, str]], keys: set[str]) -> list[dict]:
+def target_status(routes_table: dict[str, dict[str, str]], keys: set[str],
+                  archives: dict[str, list[str]] | None = None) -> list[dict]:
     rows = []
     for target, route in routes_table.items():
         fmt = route["format"]
@@ -262,7 +270,7 @@ def target_status(routes_table: dict[str, dict[str, str]], keys: set[str]) -> li
         paths = {
             family: f"{root}/{family}/{target}/"
             for family in FAMILIES
-            if f"{root}/{family}/{target}/{marker}" in keys
+            if f"{root}/{family}/{target}/{marker}" in keys or f"{root}/{family}/{target}/" in (archives or {})
         }
         rows.append({
             "target": target,
@@ -273,8 +281,82 @@ def target_status(routes_table: dict[str, dict[str, str]], keys: set[str]) -> li
     return rows
 
 
-def packages_keys(entries: list[dict]) -> list[str]:
-    return [PREFIX + entry["path"] for entry in entries if BINARY_PACKAGES_RE.match(entry["path"])]
+def client_filename(fmt: str, family: str) -> str:
+    return f"vcache-{family}.{CLIENT_EXTENSION[fmt]}"
+
+
+def binary_packages(arch: str) -> str:
+    return f"dists/stable/main/binary-{arch}/Packages"
+
+
+def rpm_files(tree: dict[str, dict], path: str) -> dict[str, dict]:
+    directory = path + "Packages/"
+    return {entry["path"][len(directory):]: entry for entry in tree.get(directory, {}).get("files", [])
+            if entry["path"].endswith(".rpm")}
+
+
+def parse_rpm_index(text: str, key: str, files: dict[str, dict]) -> dict[str, dict[str, str]]:
+    index = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        fields = line.split("\t")
+        if len(fields) != 5 or not all(fields) or fields[0] in index:
+            raise SiteError(f"invalid RPM index row {number}: {key}")
+        filename, name, version, release_number, arch = fields
+        index[filename] = {"name": name, "version": version, "release": release_number, "arch": arch}
+    if index.keys() != files.keys():
+        raise SiteError(f"RPM index does not match package filenames: {key}")
+    return index
+
+
+def release_order(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.split(r"\.|-r", version))
+
+
+def completed_releases(routes_table: dict[str, dict[str, str]], tree: dict[str, dict],
+                       keys: set[str]) -> dict[str, list[str]]:
+    archives = {}
+    for target, route in routes_table.items():
+        fmt = route["format"]
+        root, _ = MARKERS[fmt]
+        for family in FAMILIES:
+            path = f"{root}/{family}/{target}/"
+            directory = path + "releases/"
+            required = (*SIGNED_FILES[fmt], client_filename(fmt, family))
+            if fmt == "deb":
+                required += (binary_packages(route["arch"]),)
+            else:
+                required += (RPM_INDEX,)
+            versions = []
+            for fixed in sorted(tree.get(directory, {}).get("dirs", [])):
+                version = fixed[len(directory):-1]
+                # Fixed configuration is uploaded after the signed metadata and package payloads.
+                if not RELEASE_ID_RE.fullmatch(version) or not all(fixed + name in keys for name in required):
+                    continue
+                if fmt == "deb" and fixed + "pool/" not in tree:
+                    continue
+                if fmt == "rpm" and not rpm_files(tree, fixed):
+                    continue
+                versions.append(version)
+            if versions:
+                archives[path] = sorted(versions, key=release_order, reverse=True)
+    return archives
+
+
+def input_keys(entries: list[dict], routes_table: dict[str, dict[str, str]]) -> list[str]:
+    keys = {entry["path"] for entry in entries}
+    archives = completed_releases(routes_table, build_tree(entries), keys)
+    inputs = []
+    for row in target_status(routes_table, keys, archives):
+        fmt = row["format"]
+        for path in row["paths"].values():
+            inputs.append(path + CURRENT_RELEASE)
+            if fmt == "deb":
+                packages = binary_packages(row["arch"])
+                inputs.append(path + packages)
+            else:
+                packages = RPM_INDEX
+            inputs.extend(f"{path}releases/{version}/{packages}" for version in archives.get(path, []))
+    return [PREFIX + key for key in sorted(inputs) if key in keys]
 
 
 def table(headers: list[str], rows: list[list[str]]) -> str:
@@ -300,10 +382,10 @@ def target_table(rows: list[dict]) -> str:
             f'<td>{html.escape(row["arch"])}</td>',
             *links,
         ])
-    return "<h2>Targets</h2>\n" + table(["Target", "Format", "Architecture", *FAMILIES.values()], lines)
+    return '<h2 id="targets">Targets</h2>\n' + table(["Target", "Format", "Architecture", *FAMILIES.values()], lines)
 
 
-def deb_table(stanzas: list[dict[str, str]]) -> str:
+def deb_table(stanzas: list[dict[str, str]], heading: str) -> str:
     rows = []
     for stanza in sorted(stanzas, key=lambda item: (item.get("Package", ""), item.get("Version", ""))):
         filename = stanza.get("Filename", "")
@@ -315,23 +397,71 @@ def deb_table(stanzas: list[dict[str, str]]) -> str:
             f'<td>{html.escape(stanza.get("Architecture", ""))}</td>',
             f'<td class="size">{human_size(int(stanza.get("Size") or 0))}</td>',
         ])
-    return "<h2>Current packages</h2>\n" + table(["Package", "Version", "Architecture", "Size"], rows)
+    return f"<h2>{heading}</h2>\n" + table(["Package", "Version", "Architecture", "Size"], rows)
 
 
-def rpm_table(files: list[dict]) -> str:
+def rpm_table(files: dict[str, dict], index: dict[str, dict[str, str]], heading: str) -> str:
     rows = []
-    for entry in files:
-        nvra = parse_rpm_filename(entry["name"])
-        link = f'<a href="{attribute(quote_path("Packages/" + entry["name"]))}">{html.escape(nvra["name"])}</a>'
+    for name, nvra in sorted(index.items()):
+        link = f'<a href="{attribute(quote_path("Packages/" + name))}">{html.escape(nvra["name"])}</a>'
         rows.append([
             f'<td class="name path">{link}</td>',
             f'<td class="path">{html.escape(nvra["version"])}</td>',
             f'<td class="path">{html.escape(nvra["release"])}</td>',
             f'<td>{html.escape(nvra["arch"])}</td>',
-            f'<td class="size">{human_size(entry["size"])}</td>',
+            f'<td class="size">{human_size(files[name]["size"])}</td>',
         ])
-    return "<h2>Current packages (NVRA)</h2>\n" + table(
+    return f"<h2>{heading} (NVRA)</h2>\n" + table(
         ["Name", "Version", "Release", "Architecture", "Size"], rows)
+
+
+def release_selector(versions: list[str], active: str, has_current: bool, selected: str | None) -> str:
+    prefix = "../" if selected else "releases/"
+    choices = [(version, version, prefix + version + "/") for version in versions]
+    if has_current:
+        label = f"Current ({active})" if active else "Current"
+        choices.insert(0, ("", label, "../../"))
+    choices_html = "".join(f'<li><span aria-current="page">{label}</span></li>' if version == selected
+                           else f'<li><a href="{href}">{label}</a></li>' for version, label, href in choices)
+    description = "Current follows updates. " if has_current else ""
+    if versions:
+        description += "Numbered releases stay on the selected version and package revision."
+    return ('<h2 id="releases">Releases</h2>\n'
+            f'<nav aria-labelledby="releases"><ul class="releases">{choices_html}</ul></nav>\n'
+            f'<p>{description}</p>')
+
+
+def install_instructions(fmt: str, engine: str, client: str, default: str = "", fixed: bool = False) -> str:
+    home = "../../../../../" if fixed else "../../../"
+    if fmt == "deb":
+        destination = "/etc/apt/sources.list.d/vcache.sources"
+        refresh = "sudo apt-get update"
+        install = "sudo apt-get install"
+        preparation = "instructions for the signing key and APT prerequisites"
+        vmod = f"use the package name and version from the table in <code>{install} package=version</code>."
+    else:
+        destination = "/etc/yum.repos.d/vcache.repo"
+        refresh = "sudo dnf makecache --refresh"
+        install = "sudo dnf install"
+        preparation = "instructions for the signing key, DNF prerequisites and EPEL"
+        vmod = f"use the VMOD's name, version, release and architecture in <code>{install} name-version-release.arch</code>."
+    vmod_steps = vmod if fixed else f"use <code>{install}</code> with the package name."
+    steps = [
+        "<h2>Install</h2>",
+        f'<p>Follow the <a href="{home}">{preparation}</a> to prepare your system. Save this <a href="{client}">repository configuration</a> '
+        f'as <code>{destination}</code>, replacing any existing configuration for this repository. Refresh the package metadata and install the engine.</p>',
+        f"<pre><code>{refresh}\n{install} {html.escape(engine)}</code></pre>",
+        f"<p>To add a VMOD, {vmod_steps}</p>",
+    ]
+    if fixed:
+        switch = "Choose another release above to change versions."
+        if default:
+            switch = (f'To resume updates, replace the file with the <a href="{default}">current repository configuration</a> '
+                      'and refresh package metadata.')
+        steps.append("<p>For a new installation, start with this configuration. If a newer engine is already installed, "
+                     "explicitly downgrade it and any installed VMODs together.</p>")
+        steps.append(f"<p>This configuration stays on the selected release. {switch}</p>")
+    return "\n".join(steps)
 
 
 def listing_body(directory: str, node: dict, extra: str) -> str:
@@ -363,27 +493,95 @@ def render(template: str, title: str, body: str) -> str:
     return string.Template(template).substitute(title=html.escape(title), body=body)
 
 
+def repository_sections(row: dict, family: str, path: str, versions: list[str], keys: set[str],
+                        tree: dict[str, dict], inputs: dict[str, str]) -> dict[str, str]:
+    fmt = row["format"]
+    _, marker = MARKERS[fmt]
+    engine = "vinyl-cache" if family == "vinyl" else "varnish"
+    packages = binary_packages(row["arch"])
+    has_current = path + marker in keys
+    active = inputs.get(PREFIX + path + CURRENT_RELEASE, "").strip() if has_current else ""
+    if not RELEASE_ID_RE.fullmatch(active):
+        active = ""
+    filename = client_filename(fmt, family)
+    current_config = filename if fmt == "deb" else "../" + filename
+    current_config_key = path + filename if fmt == "deb" else path.rsplit("/", 2)[0] + "/" + filename
+    current_config_exists = has_current and current_config_key in keys
+    default = "../../" + current_config if current_config_exists else ""
+
+    extras = {}
+    active_rpms = {}
+    for version in versions:
+        fixed = f"{path}releases/{version}/"
+        if fmt == "deb":
+            key = PREFIX + fixed + packages
+            stanzas = parse_packages(inputs.get(key, ""))
+            # An unversioned fallback could select a different build from the system distribution.
+            expected = version.replace("-r", "-")
+            if [stanza.get("Version") for stanza in stanzas if stanza.get("Package") == engine] != [expected]:
+                raise SiteError(f"APT index must contain exactly one {engine} at {expected}: {key}")
+            if any(fixed + stanza.get("Filename", "") not in keys for stanza in stanzas):
+                raise SiteError(f"missing package from APT index: {key}")
+            package_table = deb_table(stanzas, "Packages")
+            exact_name = f"{engine}={expected}"
+        else:
+            files = rpm_files(tree, fixed)
+            key = PREFIX + fixed + RPM_INDEX
+            index = parse_rpm_index(inputs.get(key, ""), key, files)
+            engines = [nvra for nvra in index.values() if nvra["name"] == engine]
+            if len(engines) != 1:
+                raise SiteError(f"RPM index must contain exactly one {engine} package: {key}")
+            # The producer's asset filename can differ from the native RPM version.
+            runtime = engines[0]
+            if f"{runtime['version']}-r{runtime['release'].split('.')[0]}" != version:
+                raise SiteError(f"RPM index does not match {version}: {key}")
+            exact_name = "{name}-{version}-{release}.{arch}".format_map(runtime)
+            package_table = rpm_table(files, index, "Packages")
+            if version == active:
+                active_rpms = index
+        extras[fixed] = "\n".join((release_selector(versions, active, has_current, version),
+                                   install_instructions(fmt, exact_name, filename, default, fixed=True),
+                                   package_table))
+
+    sections = [release_selector(versions, active, has_current, "" if has_current else None)]
+    if current_config_exists:
+        sections.append(install_instructions(fmt, engine, current_config))
+    if fmt == "deb":
+        text = inputs.get(PREFIX + path + packages)
+        if has_current and text is not None:
+            sections.append(deb_table(parse_packages(text), "Current packages"))
+    elif has_current:
+        stored = rpm_files(tree, path)
+        # The live Packages directory retains older payloads for clients with cached metadata.
+        if active_rpms and active_rpms.keys() <= stored.keys():
+            sections.append(rpm_table(stored, active_rpms, "Current packages"))
+        elif stored:
+            sections.append('<p>The table reads versions from stored filenames and may include earlier builds.</p>')
+            fallback = {name: parse_rpm_filename(name) for name in stored}
+            sections.append(rpm_table(stored, fallback, "Stored packages"))
+    extras[path] = "\n".join(sections)
+    return extras
+
+
 def build_pages(listing: dict, routes_table: dict[str, dict[str, str]], readme: str,
-                template: str, packages: dict[str, str], fingerprint: str) -> dict[str, str]:
+                template: str, inputs: dict[str, str], fingerprint: str) -> dict[str, str]:
     check_fingerprint(readme, fingerprint)
     entries, _ = parse_listing(listing)
-    tree = build_tree(entries)
-    rows = target_status(routes_table, {entry["path"] for entry in entries})
+    keys = {entry["path"] for entry in entries}
+    archives = completed_releases(routes_table, build_tree(entries), keys)
+    rows = target_status(routes_table, keys, archives)
 
-    extras: dict[str, str] = {}
-    for key, text in packages.items():
-        match = BINARY_PACKAGES_RE.match(key[len(PREFIX):])
-        if not match:
-            raise SiteError(f"not a binary Packages object: {key}")
-        extras[f"apt/{match.group(1)}/{match.group(2)}/"] = deb_table(parse_packages(text))
-    for row in rows:
-        if row["format"] != "rpm":
+    visible = []
+    for entry in entries:
+        root, separator, tail = entry["path"].partition("/releases/")
+        if separator and tail.split("/", 1)[0] not in archives.get(root + "/", []):
             continue
-        for path in row["paths"].values():
-            node = tree.get(path + "Packages/")
-            if node:
-                extras[path] = rpm_table(
-                    [{"name": entry["path"].split("/")[-1], "size": entry["size"]} for entry in node["files"]])
+        visible.append(entry)
+    tree = build_tree(visible)
+    extras = {}
+    for row in rows:
+        for family, path in row["paths"].items():
+            extras.update(repository_sections(row, family, path, archives.get(path, []), keys, tree, inputs))
 
     pages = {PREFIX + RESERVED: render(template, readme_title(readme),
                                        render_markdown(readme) + "\n" + target_table(rows))}
@@ -418,14 +616,15 @@ def load_listing(path: Path) -> dict:
 def command_build(args: argparse.Namespace) -> None:
     listing = load_listing(args.listing)
     entries, _ = parse_listing(listing)
-    packages = {}
-    for key in packages_keys(entries):
-        source = args.packages_dir / key
+    routes_table = release.routes(args.routes)
+    inputs = {}
+    for key in input_keys(entries, routes_table):
+        source = args.inputs_dir / key
         if not source.is_file():
-            raise SiteError(f"missing downloaded Packages file: {key}")
-        packages[key] = source.read_text()
-    pages = build_pages(listing, release.routes(args.routes), args.readme.read_text(),
-                        args.template.read_text(), packages, args.fingerprint)
+            raise SiteError(f"missing downloaded site input: {key}")
+        inputs[key] = source.read_text()
+    pages = build_pages(listing, routes_table, args.readme.read_text(),
+                        args.template.read_text(), inputs, args.fingerprint)
     for key, page in pages.items():
         destination = args.out / key
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -437,9 +636,9 @@ def command_plan(args: argparse.Namespace) -> None:
         print(line)
 
 
-def command_packages(args: argparse.Namespace) -> None:
+def command_inputs(args: argparse.Namespace) -> None:
     entries, _ = parse_listing(load_listing(args.listing))
-    for key in packages_keys(entries):
+    for key in input_keys(entries, release.routes(args.routes)):
         print(key)
 
 
@@ -451,7 +650,7 @@ def main(argv: list[str]) -> int:
     build.add_argument("--routes", type=Path, default=Path(__file__).parents[1] / "routes.tsv")
     build.add_argument("--readme", type=Path, default=Path(__file__).parents[1] / "README.md")
     build.add_argument("--template", type=Path, default=Path(__file__).parents[1] / "site/page.html.tmpl")
-    build.add_argument("--packages-dir", type=Path, required=True)
+    build.add_argument("--inputs-dir", type=Path, required=True)
     build.add_argument("--fingerprint", required=True)
     build.add_argument("--out", type=Path, required=True)
     build.set_defaults(handler=command_build)
@@ -459,9 +658,10 @@ def main(argv: list[str]) -> int:
     planner.add_argument("--listing", type=Path, required=True)
     planner.add_argument("--site", type=Path, required=True)
     planner.set_defaults(handler=command_plan)
-    lister = sub.add_parser("packages")
+    lister = sub.add_parser("inputs")
     lister.add_argument("--listing", type=Path, required=True)
-    lister.set_defaults(handler=command_packages)
+    lister.add_argument("--routes", type=Path, default=Path(__file__).parents[1] / "routes.tsv")
+    lister.set_defaults(handler=command_inputs)
     args = parser.parse_args(argv)
     try:
         args.handler(args)

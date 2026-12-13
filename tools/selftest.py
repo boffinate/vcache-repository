@@ -231,6 +231,8 @@ def test_site_generator() -> None:
     expect("vinyl-cache/apt/vinyl/ubuntu-26.04-amd64/index.html" not in pages,
            "an unpublished target gets no pages")
     home = pages["vinyl-cache/index.html"]
+    expect('href="https://packages.boffinate.com/vinyl-cache/#targets"' in home and 'id="targets"' in home,
+           "the README link jumps to the target table")
     expect('<a href="apt/vinyl/debian-13-amd64/">' in home, "the target table links a published target")
     for family, label in (("varnish", "Varnish"), ("vinyl", "Vinyl")):
         for directory in ("apt/" + family + "/debian-13-amd64/", "rpm/" + family + "/el10-x86_64/"):
@@ -278,6 +280,121 @@ def test_site_generator() -> None:
                "a composite ETag cannot be compared and must be re-uploaded")
 
 
+def test_site_release_pages() -> None:
+    root = Path(__file__).parents[1]
+    routes = release.routes(root / "routes.tsv")
+    readme = (root / "README.md").read_text()
+    template = (root / "site/page.html.tmpl").read_text()
+    fingerprint = armored_key_fingerprint(root / "keys/vcache-archive-keyring.asc")
+    apt = "vinyl-cache/apt/vinyl/debian-13-amd64/"
+    rpm = "vinyl-cache/rpm/vinyl/el10-x86_64/"
+    binary_packages = "dists/stable/main/binary-amd64/Packages"
+    inputs = {rpm + "current-release": "42.3.7-r1\n"}
+    listing = synthetic_listing()
+    initial_pages = site.build_pages(listing, routes, readme, template, {}, fingerprint)
+
+    def add(prefix: str, *files: str) -> None:
+        listing["Contents"].extend({"Key": prefix + filename, "Size": 950} for filename in files)
+
+    apt_markers = ("dists/stable/Release", "dists/stable/Release.gpg", "dists/stable/InRelease")
+    for version in ("9.1.1-r3", "9.1.1-r10", "9.1.10-r2", "9.1.0-r4"):
+        fixed = apt + f"releases/{version}/"
+        engine_version = version.replace("-r", "-")
+        engine_deb = f"pool/main/v/vinyl-cache/vinyl-cache_{engine_version}_amd64.deb"
+        inputs[fixed + binary_packages] = (f"Package: vinyl-cache\nVersion: {engine_version}\nArchitecture: amd64\n"
+                                            f"Filename: {engine_deb}\nSize: 950\n")
+        add(fixed, "vcache-vinyl.sources", *apt_markers, binary_packages, engine_deb)
+    add(apt + "releases/10.0.0-r1/", *apt_markers, binary_packages, engine_deb)
+    add(apt + "releases/10.0.1-r1/", "vcache-vinyl.sources", *apt_markers[:2], binary_packages, engine_deb)
+    add(apt + "releases/unreleased/", "vcache-vinyl.sources", *apt_markers, binary_packages, engine_deb)
+
+    active_rpm = "Packages/vinyl-cache-42.3.7-1.x86_64.rpm"
+    active_vmod = "Packages/vinyl-vmod-example-0.master-1.vinyl42.3.7.1.x86_64.rpm"
+    old_rpm = "Packages/vinyl-cache-42.3.6-4.x86_64.rpm"
+    old_vmod = "Packages/vinyl-vmod-example-2.1-1.vinyl42.3.6.4.x86_64.rpm"
+    rpm_metadata = ("repodata/repomd.xml", "repodata/repomd.xml.asc")
+    rpm_index = "rpm-packages.tsv"
+    active_index = rpm + "releases/42.3.7-r1/" + rpm_index
+    inputs[active_index] = (
+        f"{active_rpm.removeprefix('Packages/')}\tvinyl-cache\t42.3.7\t1\tx86_64\n"
+        f"{active_vmod.removeprefix('Packages/')}\tvinyl-vmod-example\t0~master\t1.vinyl42.3.7.1\tx86_64\n"
+    )
+    inputs[rpm + "releases/42.3.6-r4/" + rpm_index] = (
+        f"{old_rpm.removeprefix('Packages/')}\tvinyl-cache\t42.3.6\t4\tx86_64\n"
+        f"{old_vmod.removeprefix('Packages/')}\tvinyl-vmod-example\t2.1\t1.vinyl42.3.6.4\tx86_64\n"
+    )
+    add(rpm, "current-release", active_vmod, old_rpm, old_vmod)
+    add("vinyl-cache/rpm/vinyl/", "vcache-vinyl.repo")
+    add(rpm + "releases/42.3.7-r1/", "vcache-vinyl.repo", *rpm_metadata, active_rpm, active_vmod, rpm_index)
+    add(rpm + "releases/42.3.6-r4/", "vcache-vinyl.repo", *rpm_metadata, old_rpm, old_vmod, rpm_index)
+    add(rpm + "releases/43.0.0-r1/", "vcache-vinyl.repo", "repodata/repomd.xml", active_rpm, rpm_index)
+    add(rpm + "releases/43.0.1-r1/", "vcache-vinyl.repo", *rpm_metadata, active_rpm)
+
+    entries, _ = site.parse_listing(listing)
+    downloads = site.input_keys(entries, routes)
+    expect(set(downloads) == set(inputs) | {apt + binary_packages},
+           "only complete archive indexes, current APT indexes and active markers are downloaded")
+    pages = site.build_pages(listing, routes, readme, template, inputs, fingerprint)
+    expect(initial_pages["vinyl-cache/index.html"] == pages["vinyl-cache/index.html"],
+           "adding releases leaves home byte-identical when the target is already published")
+    expect(all(partial not in key for key in pages for partial in
+               ("10.0.0-r1", "10.0.1-r1", "43.0.0-r1", "43.0.1-r1", "unreleased")),
+           "incomplete and malformed release directories have no pages")
+    expect("10.0.0-r1" not in pages[apt + "releases/index.html"] and "43.0.0-r1" not in pages[rpm + "releases/index.html"],
+           "incomplete releases are hidden from the directory listing")
+    target = pages[apt + "index.html"]
+    versions = re.findall(r'href="releases/([^/]+)/"', target)
+    expect(versions == ["9.1.10-r2", "9.1.1-r10", "9.1.1-r3", "9.1.0-r4"],
+           "the selector sorts engine versions and revisions numerically")
+    expect("Current follows updates. Numbered releases stay on the selected version and package revision." in target,
+           "the selector explains how the current and numbered repositories behave")
+    older = pages[apt + "releases/9.1.0-r4/index.html"]
+    expect('aria-current="page">9.1.0-r4' in older and 'href="../../">Current' in older and
+           'href="../9.1.1-r3/"' in older and 'href="vcache-vinyl.sources"' in older and
+           'href="../../vcache-vinyl.sources">current repository configuration' in older,
+           "the archived APT page marks the selected release and links other releases and both configurations")
+    expect('sudo apt-get install vinyl-cache=9.1.0-4' in older and 'sudo apt-get install package=version' in older and
+           'pool/main/v/vinyl-cache/vinyl-cache_9.1.0-4_amd64.deb' in older,
+           "the archived APT page shows and installs exact package versions")
+    apt_index = apt + "releases/9.1.0-r4/" + binary_packages
+    for bad in ("", inputs[apt_index].replace("Version: 9.1.0-4", "Version: 9.1.1-3"),
+                inputs[apt_index].replace("Filename: pool/", "Filename: missing/")):
+        invalid_inputs = {**inputs, apt_index: bad}
+        raises(lambda: site.build_pages(listing, routes, readme, template, invalid_inputs, fingerprint),
+               site.SiteError, "a fixed APT page accepted missing files or an incorrect engine")
+    current = pages[rpm + "index.html"]
+    expect('aria-current="page">Current (42.3.7-r1)' in current and 'Current packages (NVRA)' in current and
+           active_rpm in current and active_vmod in current and old_rpm not in current and old_vmod not in current,
+           "the current RPM table matches its fixed build, including VMODs with independent upstream versions")
+    for page in (current, pages[rpm + "releases/42.3.7-r1/index.html"]):
+        expect('<td class="path">0~master</td>' in page and f'href="{active_vmod}"' in page,
+               "RPM versions come from native metadata and links use the producer's filename")
+    older_rpm_page = pages[rpm + "releases/42.3.6-r4/index.html"]
+    expect(old_rpm in older_rpm_page and old_vmod in older_rpm_page and active_vmod not in older_rpm_page and
+           'href="vcache-vinyl.repo"' in older_rpm_page and
+           'href="../../../vcache-vinyl.repo">current repository configuration' in older_rpm_page and
+           'sudo dnf install vinyl-cache-42.3.6-4.x86_64' in older_rpm_page,
+           "the fixed RPM page links its configuration and matching version-release packages")
+    index_body = inputs[active_index]
+    for bad in (index_body.splitlines()[0], index_body.replace("\t0~master\t", "\t\t"),
+                index_body.replace("0.master", "unknown"), index_body + index_body,
+                index_body.replace("\tvinyl-cache\t", "\tvinyl-cache-devel\t"),
+                index_body.replace("\t42.3.7\t", "\t42.3.8\t")):
+        invalid_inputs = {**inputs, active_index: bad}
+        raises(lambda: site.build_pages(listing, routes, readme, template, invalid_inputs, fingerprint),
+               site.SiteError, "an invalid RPM index was accepted")
+    del inputs[rpm + "current-release"]
+    current = site.build_pages(listing, routes, readme, template, inputs, fingerprint)[rpm + "index.html"]
+    expect("Stored packages (NVRA)" in current and "Current packages" not in current and old_rpm in current,
+           "the RPM page labels retained payloads honestly when the active build is unknown")
+
+    listing["Contents"] = [entry for entry in listing["Contents"] if entry["Key"] != apt + "dists/stable/InRelease"]
+    archive_only = site.build_pages(listing, routes, readme, template, inputs, fingerprint)
+    expect('href="apt/vinyl/debian-13-amd64/">Browse Vinyl' in archive_only["vinyl-cache/index.html"] and
+           ">Current" not in archive_only[apt + "index.html"] and 'href="releases/9.1.0-r4/"' in archive_only[apt + "index.html"],
+           "a target with fixed releases and no default remains browsable")
+
+
 def test_purge_batching() -> None:
     urls = [f"https://packages.test.invalid/vinyl-cache/pool/p{number:04d}.deb" for number in range(250)]
     groups = purge.batches(urls + urls[:40])
@@ -287,6 +404,9 @@ def test_purge_batching() -> None:
                 for n in range(150)]
     raises(lambda: purge.batches(metadata), purge.PurgeError,
            "a signed metadata group may not span two purge requests")
+    payloads = [f"https://packages.test.invalid/vinyl-cache/apt/vinyl/t/archives/p{i}" for i in range(99)]
+    expect(purge.batches(payloads + metadata[:3])[1] == metadata[:3],
+           "a metadata group near the batch limit moves intact to the next purge")
 
 
 def test_workflow_keeps_secrets_after_validation() -> None:
@@ -423,7 +543,7 @@ def main() -> int:
     for test in (test_routes_and_tag, test_strict_checksums,
                  test_release_asset_names_reserve_handoff_markers, test_revision_order_inputs,
                  test_tag_revision_binds_native_metadata, test_fetch_requires_immutable_release,
-                 test_markdown_subset, test_site_generator, test_purge_batching,
+                 test_markdown_subset, test_site_generator, test_site_release_pages, test_purge_batching,
                  test_workflow_keeps_secrets_after_validation,
                  test_workflow_bootstraps_native_validation_and_container_actions,
                  test_smokes_retry_with_exact_installed_metadata,

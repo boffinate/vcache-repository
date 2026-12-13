@@ -4,9 +4,19 @@ on:
   workflow_dispatch:
     inputs:
       source_tag:
-        description: "Completed producer tag, for example vinyl-X.Y.Z-rN-el10-x86_64"
+        description: "Release identifier, for example vinyl-X.Y.Z-rN-el10-x86_64"
         required: true
         type: string
+      publish_mode:
+        description: "Current updates the default and its archive. Archive leaves the default alone."
+        type: choice
+        default: current
+        options:
+          - current
+          - archive
+
+env:
+  PUBLISH_MODE: ${{ inputs.publish_mode }}
 
 permissions:
   contents: read
@@ -173,6 +183,12 @@ jobs:
         with:
           name: validated-release
           path: work/release
-      - name: Smoke the native public repository
+      - name: Install the exact release from its fixed repository
+        env:
+          PUBLISH_MODE: archive
+        run: |
+          scripts/smoke-${{ needs.fetch.outputs.publisher }}.sh work/release "$REPOSITORY_PUBLIC_URL"
+      - name: Check the default repository in a fresh container
+        if: inputs.publish_mode == 'current'
         run: |
           scripts/smoke-${{ needs.fetch.outputs.publisher }}.sh work/release "$REPOSITORY_PUBLIC_URL"

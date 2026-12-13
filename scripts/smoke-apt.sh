@@ -4,13 +4,17 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 source "$SCRIPT_DIR/lib.sh"
 smoke_setup deb "$@"
 URL=$REPOSITORY_PUBLIC_URL
+config="$URL/apt/$FAMILY/$TARGET"
+if [[ $PUBLISH_MODE == archive ]]; then
+  config+="/releases/$RELEASE_ID"
+fi
 smoke_with_retries docker run --rm --platform "$PLATFORM" -v "$STAGE:/stage:ro" "$IMAGE" bash -euxo pipefail -c '
   apt-get update
   apt-get install -y --no-install-recommends ca-certificates curl gnupg
   install -d -m 0755 /etc/apt/keyrings
   curl --fail --silent --show-error "$0/vcache-archive-keyring.asc" -o /etc/apt/keyrings/vcache-archive-keyring.asc
   test "$(gpg --show-keys --with-colons /etc/apt/keyrings/vcache-archive-keyring.asc | awk -F: '\''$1 == "fpr" {print $10; exit}'\'')" = "$1"
-  curl --fail --silent --show-error "$0/apt/$2/$3/vcache-$2.sources" -o /etc/apt/sources.list.d/vcache.sources
+  curl --fail --silent --show-error "$2" -o /etc/apt/sources.list.d/vcache.sources
   apt-get update
   # Distro VMOD versions can sort above upstream versions while requiring a
   # different engine ABI. Test the validated release, not that other candidate.
@@ -27,4 +31,4 @@ smoke_with_retries docker run --rm --platform "$PLATFORM" -v "$STAGE:/stage:ro" 
     actual=$(dpkg-query -W -f="\${Version}\t\${Architecture}" "$package")
     test "$actual" = "$expected"
   done
-' "$URL" "$REPOSITORY_GPG_FINGERPRINT" "$FAMILY" "$TARGET"
+' "$URL" "$REPOSITORY_GPG_FINGERPRINT" "$config/vcache-$FAMILY.sources"

@@ -16,25 +16,25 @@ PURGE_LIST="$TMP/purge-urls"
 : >"$PURGE_LIST"
 LISTING="$TMP/listing.json"
 SITE="$TMP/site"
-PACKAGES="$TMP/packages"
-mkdir -p "$SITE" "$PACKAGES"
+INPUTS="$TMP/inputs"
+mkdir -p "$SITE" "$INPUTS"
 
 # The CLI paginates this call itself. Never add --no-paginate: a truncated
 # listing would silently drop entries from every page it generates.
 aws "${AWS_ARGS[@]}" s3api list-objects-v2 --bucket "$R2_BUCKET" --prefix vinyl-cache/ --output json >"$LISTING"
 
-python3 "$ROOT/tools/site.py" packages --listing "$LISTING" >"$TMP/packages-keys"
+python3 "$ROOT/tools/site.py" inputs --listing "$LISTING" --routes "$ROOT/routes.tsv" >"$TMP/input-keys"
 while IFS= read -r key; do
-  mkdir -p "$PACKAGES/${key%/*}"
-  r2_get "$PACKAGES/$key" "$key"
-done <"$TMP/packages-keys"
+  mkdir -p "$INPUTS/${key%/*}"
+  r2_get "$INPUTS/$key" "$key"
+done <"$TMP/input-keys"
 
 python3 "$ROOT/tools/site.py" build \
   --listing "$LISTING" \
   --routes "$ROOT/routes.tsv" \
   --readme "$ROOT/README.md" \
   --template "$ROOT/site/page.html.tmpl" \
-  --packages-dir "$PACKAGES" \
+  --inputs-dir "$INPUTS" \
   --fingerprint "$REPOSITORY_GPG_FINGERPRINT" \
   --out "$SITE"
 python3 "$ROOT/tools/site.py" plan --listing "$LISTING" --site "$SITE" >"$TMP/plan"

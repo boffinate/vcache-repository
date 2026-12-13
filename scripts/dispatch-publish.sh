@@ -22,6 +22,7 @@ release wave, in order, one workflow run at a time.
 options:
   --release <engine-id>  producer engine id, for example vinyl-9.0.1
   --revision <N>         positive package revision to publish
+  --archive-only         publish the fixed release repository
   --site                 dispatch site.yml instead of any publication
   --no-approve           do not self-approve; wait for a browser approval
   --dry-run              print the planned dispatches and exit
@@ -36,6 +37,7 @@ need() { command -v "$1" >/dev/null 2>&1 || die "missing command: $1"; }
 RELEASE=
 REVISION=
 SITE_ONLY=0
+ARCHIVE_ONLY=0
 APPROVE=1
 DRY_RUN=0
 ASSUME_YES=0
@@ -44,6 +46,7 @@ while [[ $# -gt 0 ]]; do
   case $1 in
     --release) [[ $# -ge 2 ]] || usage; RELEASE=$2; shift 2 ;;
     --revision) [[ $# -ge 2 ]] || usage; REVISION=$2; shift 2 ;;
+    --archive-only) ARCHIVE_ONLY=1; shift ;;
     --site) SITE_ONLY=1; shift ;;
     --no-approve) APPROVE=0; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -78,10 +81,14 @@ latest_run_id() {
   gh run list -R "$REPO" --workflow "$1" --limit 1 --json databaseId --jq '.[0].databaseId // 0'
 }
 
-release_is_live_and_immutable() {
-  local tag=$1 observed
+release_is_publishable() {
+  local tag=$1 pin=$2 observed check='.immutable == true'
+  if [[ -n $pin ]]; then
+    check="(.assets | map(select(.name == \"SHA256SUMS\")) |
+      length == 1 and .[0].state == \"uploaded\" and .[0].digest == \"sha256:$pin\")"
+  fi
   observed=$(gh api "repos/$PRODUCER/releases/tags/$tag" \
-    --jq 'if .immutable == true and .draft == false and .prerelease == false then .tag_name else error("release is mutable, draft, or prerelease") end') || return 1
+    --jq "select(.draft == false and .prerelease == false and ($check)) | .tag_name") || return 1
   [[ $observed == "$tag" ]] || return 1
 }
 
@@ -138,6 +145,7 @@ watch_run() {
 
 if (( SITE_ONLY )); then
   [[ -z $RELEASE && -z $REVISION && ${#TARGETS[@]} -eq 0 ]] || die "--site takes no release, revision, or targets"
+  (( ! ARCHIVE_ONLY )) || die "--site cannot be combined with --archive-only"
   if (( DRY_RUN )); then echo "would dispatch site.yml"; exit 0; fi
   refuse_active_runs
   confirm "Dispatch site.yml as $LOGIN?"
@@ -166,18 +174,28 @@ fi
 [[ $RELEASE =~ ^(vinyl|varnish)-[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "invalid engine id: $RELEASE"
 [[ $REVISION =~ ^[1-9][0-9]*$ ]] || die "--revision must be a positive decimal"
 
+need python3
+mode=current
+if (( ARCHIVE_ONLY )); then mode=archive; fi
 COMMITS=()
 for target in "${TARGETS[@]}"; do
   tag="$RELEASE-r$REVISION-$target"
-  release_is_live_and_immutable "$tag" || die "could not verify immutable producer release: $tag"
-  commit=$(tag_commit "$tag") || die "could not resolve producer tag to a commit: $tag"
+  source=$(PUBLISH_MODE=$mode python3 "$ROOT/tools/release.py" producer --tag "$tag") ||
+    die "could not resolve requested source tag: $tag"
+  IFS=$'\t' read -r producer_tag pin <<<"$source"
+  release_is_publishable "$producer_tag" "$pin" || die "could not verify producer release: $producer_tag"
+  commit=$(tag_commit "$producer_tag") || die "could not resolve producer tag to a commit: $producer_tag"
   [[ -n ${commit:-} ]] && COMMITS+=("$commit")
 done
 [[ $(printf '%s\n' "${COMMITS[@]}" | sort -u | wc -l | tr -d ' ') == 1 ]] ||
   die "requested releases resolve to different tag commits"
 
 echo "planned dispatches, in order:"
-for target in "${TARGETS[@]}"; do echo "  publish.yml  source_tag=$RELEASE-r$REVISION-$target"; done
+for target in "${TARGETS[@]}"; do
+  printf '  publish.yml  source_tag=%s' "$RELEASE-r$REVISION-$target"
+  if (( ARCHIVE_ONLY )); then printf '  publish_mode=archive'; fi
+  printf '\n'
+done
 if (( DRY_RUN )); then exit 0; fi
 
 refuse_active_runs
@@ -186,7 +204,9 @@ for target in "${TARGETS[@]}"; do
   tag=$RELEASE-r$REVISION-$target
   echo "== $tag =="
   previous=$(latest_run_id publish.yml)
-  gh workflow run -R "$REPO" publish.yml -f "source_tag=$tag"
+  inputs=(-f "source_tag=$tag")
+  if (( ARCHIVE_ONLY )); then inputs+=(-f publish_mode=archive); fi
+  gh workflow run -R "$REPO" publish.yml "${inputs[@]}"
   watch_run publish.yml "$previous"
 done
 echo "wave complete: ${TARGETS[*]}"

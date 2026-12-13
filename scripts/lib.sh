@@ -24,10 +24,16 @@ check_public_url() {
 }
 
 stage_route() {
-  local line
+  local line source_tag
+  PUBLISH_MODE=${PUBLISH_MODE:-current}
+  [[ $PUBLISH_MODE == current || $PUBLISH_MODE == archive ]] || die "PUBLISH_MODE must be current or archive"
   line=$("$ROOT/scripts/fetch-release.sh" --describe "$1") || die "could not describe validated stage"
   IFS=$'\t' read -r FAMILY TARGET FORMAT ARCH IMAGE PLATFORM <<<"$line"
   [[ -n $FAMILY && -n $TARGET && -n $FORMAT && -n $ARCH && -n $IMAGE && -n $PLATFORM ]] || die "incomplete route"
+  source_tag=$(<"$1/.source-tag")
+  RELEASE_ID=${source_tag#"$FAMILY"-}
+  RELEASE_ID=${RELEASE_ID%-"$TARGET"}
+  [[ $RELEASE_ID =~ ^[0-9]+\.[0-9]+\.[0-9]+-r[1-9][0-9]*$ ]] || die "invalid release ID in source tag"
 }
 
 r2_setup() {
@@ -57,17 +63,15 @@ purge_flush() {
   python3 "$ROOT/tools/purge.py" --urls-file "$PURGE_LIST"
 }
 r2_exists() {
-  local output rc
+  local output
   if output=$(aws "${AWS_ARGS[@]}" s3api head-object --bucket "$R2_BUCKET" --key "$1" 2>&1); then
     return 0
-  else
-    rc=$?
   fi
   if grep -Eqi '(^|[^0-9])404([^0-9]|$)|not[[:space:]]+found|nosuchkey' <<<"$output"; then
     return 1
   fi
   printf '%s\n' "$output" >&2
-  return "$rc"
+  return 2
 }
 r2_get() { aws "${AWS_ARGS[@]}" s3 cp "$(r2_uri "$2")" "$1" --only-show-errors; }
 r2_put() { aws "${AWS_ARGS[@]}" s3 cp "$1" "$(r2_uri "$2")" --only-show-errors --content-type "$3" --cache-control "${4:?}"; purge_record "$2"; }
@@ -108,6 +112,63 @@ r2_public_key_once() {
 
 r2_package_once() {
   r2_immutable_once "$1" "$2" "$3" "application/octet-stream" "$CACHE_IMMUTABLE" "immutable package collision at $2; bump package_revision"
+}
+
+reserve_archive() {
+  local prefix=$1 manifest=$2
+  # A subset of the same payloads would pass every per-file check. Keep the exact input manifest so the archive also matches any Git pin.
+  r2_immutable_once "$manifest" "$prefix/producer-SHA256SUMS" "$(sha256_file "$manifest")" "text/plain" "$CACHE_IMMUTABLE" "immutable package collision: package set differs at $prefix; bump package_revision"
+}
+
+check_current_release() {
+  local prefix=$1 payload_dir=$2 work=$3 marker="$1/current-release"
+  if r2_exists "$marker"; then
+    r2_get "$work/current-release" "$marker"
+  else
+    [[ $? == 1 ]] || die "could not check current release: $marker"
+  fi
+  # Older targets have no marker, and a failed run may upload payloads before updating it.
+  aws "${AWS_ARGS[@]}" s3api list-objects-v2 --bucket "$R2_BUCKET" --prefix "$prefix/$payload_dir/" --output json >"$work/default-objects.json"
+  python3 - "$work" "$RELEASE_ID" "$FAMILY" "$FORMAT" "$ARCH" <<'PY'
+import json
+from pathlib import Path
+import re
+import sys
+
+work, candidate, family, format, arch = sys.argv[1:]
+directory = Path(work)
+version = r"([0-9]+)\.([0-9]+)\.([0-9]+)"
+revision = r"([1-9][0-9]*)"
+release_id = re.compile(rf"{version}-r{revision}")
+runtime = "vinyl-cache" if family == "vinyl" else "varnish"
+if format == "deb":
+    filename = re.compile(rf"{runtime}(?:-dev)?_{version}-{revision}_{re.escape(arch)}\.deb")
+else:
+    filename = re.compile(rf"{runtime}(?:-devel)?-{version}-{revision}(?:\.[^/]+)?\.{re.escape(arch)}\.rpm")
+published = []
+marker = directory / "current-release"
+if marker.exists():
+    current = release_id.fullmatch(marker.read_text().strip())
+    if current is None:
+        sys.exit("error: invalid current-release marker")
+    published.append(tuple(map(int, current.groups())))
+objects = json.loads((directory / "default-objects.json").read_text()).get("Contents") or []
+for obj in objects:
+    match = filename.fullmatch(Path(obj["Key"]).name)
+    if match:
+        published.append(tuple(map(int, match.groups())))
+if published:
+    highest = max(published)
+    if tuple(map(int, release_id.fullmatch(candidate).groups())) < highest:
+        major, minor, patch, revision = highest
+        sys.exit(f"error: refusing to downgrade current from {major}.{minor}.{patch}-r{revision} to {candidate}; use PUBLISH_MODE=archive")
+PY
+}
+
+record_current_release() {
+  local prefix=$1 marker=$2
+  printf '%s\n' "$RELEASE_ID" >"$marker"
+  r2_put "$marker" "$prefix/current-release" "text/plain" "$CACHE_METADATA"
 }
 
 decode_private_key() {

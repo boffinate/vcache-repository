@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# dpkg-deb rejects world-writable control directories even inside a disposable container.
+umask 022
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 FORMAT=${1:-}
@@ -181,14 +183,23 @@ EOF
 }
 
 build_rpm() {
-  local revision=$1 destination=$2 package
+  local revision=$1 destination=$2 package version release requires asset
   local topdir="$TMP/rpmbuild-$revision"
   mkdir -p "$topdir/SPECS"
-  for package in vinyl-cache vinyl-cache-devel; do
+  for package in vinyl-cache vinyl-cache-devel vinyl-vmod-example; do
+    version=42.3.7
+    release=$revision
+    requires=
+    if [[ $package == vinyl-vmod-example ]]; then
+      version=1.7~rc1
+      release="1.vinyl42.3.7.$revision"
+      requires="Requires: vinyl-cache = 42.3.7-$revision"
+    fi
     cat >"$topdir/SPECS/$package.spec" <<EOF
 Name: $package
-Version: 42.3.7
-Release: $revision
+Version: $version
+Release: $release
+$requires
 Summary: Repository publisher test package
 License: BSD-2-Clause
 BuildArch: $RPM_ARCH
@@ -204,7 +215,8 @@ printf 'test\n' > %{buildroot}/usr/share/$package/test
 /usr/share/$package/test
 EOF
     rpmbuild --define "_topdir $topdir" -bb "$topdir/SPECS/$package.spec" >/dev/null
-    cp "$topdir/RPMS/$RPM_ARCH/$package-42.3.7-$revision.$RPM_ARCH.rpm" "$destination/"
+    asset="$package-$version-$release.$RPM_ARCH.rpm"
+    cp "$topdir/RPMS/$RPM_ARCH/$asset" "$destination/${asset//\~/.}"
   done
 }
 
@@ -232,6 +244,7 @@ if [[ $FORMAT == deb ]]; then
   cat >"$VMOD_ROOT/DEBIAN/control" <<EOF
 Package: vinyl-vmod-example
 Version: 1.7-1~vinyl42.3.7.1
+Depends: vinyl-cache (= 42.3.7-1)
 Architecture: $DEB_ARCH
 Maintainer: Repository test <test@example.invalid>
 Section: admin
@@ -248,6 +261,8 @@ EOF
   METADATA_DIR="$PREFIX_KEY/dists/"
   PAYLOAD_GLOB="$STORE/$PREFIX_KEY/pool"
   build_deb 42.3.7-2 "$NEXT_STAGE"
+  sed -i 's/42.3.7.1$/42.3.7.2/; s/42.3.7-1)/42.3.7-2)/' "$VMOD_ROOT/DEBIAN/control"
+  dpkg-deb --build "$VMOD_ROOT" "$NEXT_STAGE/vinyl-vmod-example_1.7-1.vinyl42.3.7.2_$DEB_ARCH.deb" >/dev/null
 else
   RPM_ARCH=$(rpm --eval '%{_arch}')
   case $RPM_ARCH in
@@ -294,6 +309,26 @@ uploaded_keys() { [[ -f $1 ]] || return 0; awk -F'\t' '$1 == "put-object" { prin
 stored_header() { sed -n "$2p" "$HEADERS/$1"; }
 page_digests() { (cd "$STORE" && find . -name index.html -type f | sort | xargs -r md5sum | sort); }
 
+if [[ $FORMAT == rpm ]]; then
+  # Legacy producer rebuilds may share filenames with different bytes in the original default pool.
+  legacy_store="$TMP/legacy-store"
+  mkdir -p "$legacy_store/$PREFIX_KEY/Packages"
+  old="$legacy_store/$PREFIX_KEY/Packages/vinyl-cache-42.3.7-1.$RPM_ARCH.rpm"
+  cp "$NEXT_STAGE/vinyl-cache-42.3.7-2.$RPM_ARCH.rpm" "$old"
+  printf '%s\t%s\n' "$TAG" "$(sha256sum "$STAGE/SHA256SUMS" | awk '{print $1}')" >>"$REPO/legacy-manifests.tsv"
+  PUBLISH_MODE=archive MOCK_R2_DIR="$legacy_store" "$REPO/scripts/publish-rpm.sh" "$STAGE"
+  [[ $(rpm -qp --qf '%{RELEASE}' "$old") == 2 ]] || fail "legacy archive replaced a retained default RPM"
+  cp "$ROOT/legacy-manifests.tsv" "$REPO/legacy-manifests.tsv"
+fi
+
+PUBLISH_MODE=archive "$REPO/scripts/publish-$PUBLISHER.sh" "$STAGE"
+PREFIX="$STORE/$PREFIX_KEY/releases/42.3.7-r1"
+[[ -s "$PREFIX/${CLIENT_KEY##*/}" ]] || fail "a new archive has no client configuration"
+[[ $(sha256sum <"$PREFIX/producer-SHA256SUMS") == "$(sha256sum <"$STAGE/SHA256SUMS")" ]] ||
+  fail "archive does not preserve the original producer manifest"
+[[ ! -e $STORE/$CLIENT_KEY && ! -e $STORE/$METADATA_KEY && ! -e $PAYLOAD_GLOB && ! -e $STORE/$PREFIX_KEY/current-release ]] ||
+  fail "archive mode created a default repository"
+
 PURGE_DRY_RUN_LOG="$PURGE/publish-1.json" MOCK_R2_LOG="$CALLS/publish-1" "$REPO/scripts/publish-$PUBLISHER.sh" "$STAGE"
 # createrepo_c names metadata after its content, so a second run leaves the
 # first run's files in the store; check the first purge before that happens.
@@ -333,64 +368,6 @@ done < <(find "$PAYLOAD_GLOB" -type f | sort)
 [[ $(stored_header vinyl-cache/vcache-archive-keyring.asc 2) == 'public, max-age=3600' ]] ||
   fail "the verified-identical path must not rewrite stored metadata"
 
-VERIFY_HOME="$TMP/verify"
-mkdir -m 700 "$VERIFY_HOME"
-gpg --homedir "$VERIFY_HOME" --batch --import "$REPO/keys/vcache-archive-keyring.asc" >/dev/null
-chmod 755 "$TMP" "$REPO" "$STORE"
-chmod -R a+rX "$REPO/keys" "$STORE"
-
-if [[ $FORMAT == deb ]]; then
-  PREFIX="$STORE/$PREFIX_KEY"
-  gpg --homedir "$VERIFY_HOME" --batch --verify "$PREFIX/dists/stable/Release.gpg" "$PREFIX/dists/stable/Release"
-  gpg --homedir "$VERIFY_HOME" --batch --verify "$PREFIX/dists/stable/InRelease"
-  SOURCE_FILE="$TMP/test.sources"
-  cat >"$SOURCE_FILE" <<EOF
-Types: deb
-URIs: file://$PREFIX
-Suites: stable
-Components: main
-Architectures: $DEB_ARCH
-Signed-By: $REPO/keys/vcache-archive-keyring.asc
-EOF
-  chmod 777 "$TMP"
-  apt-get -o Dir::Etc::sourcelist="$SOURCE_FILE" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 update >/dev/null
-  (
-    cd "$TMP"
-    apt-get -o Dir::Etc::sourcelist="$SOURCE_FILE" -o Dir::Etc::sourceparts=- download vinyl-cache vinyl-vmod-example >/dev/null
-  )
-  actual=$(for field in Package Version Architecture; do dpkg-deb -f "$TMP/vinyl-cache_42.3.7-1_$DEB_ARCH.deb" "$field"; done)
-  [[ $actual == $'vinyl-cache\n42.3.7-1\n'"$DEB_ARCH" ]]
-  actual=$(for field in Package Version Architecture; do dpkg-deb -f "$TMP/vinyl-vmod-example_1.7-1~vinyl42.3.7.1_$DEB_ARCH.deb" "$field"; done)
-  [[ $actual == $'vinyl-vmod-example\n1.7-1~vinyl42.3.7.1\n'"$DEB_ARCH" ]]
-  apt-get -o Dir::Etc::sourcelist="$SOURCE_FILE" -o Dir::Etc::sourceparts=- -y install vinyl-cache vinyl-vmod-example >/dev/null
-  [[ $(dpkg-query -W -f='${Version}\t${Architecture}' vinyl-cache) == $'42.3.7-1\t'"$DEB_ARCH" ]]
-  [[ $(dpkg-query -W -f='${Version}\t${Architecture}' vinyl-vmod-example) == $'1.7-1~vinyl42.3.7.1\t'"$DEB_ARCH" ]]
-else
-  PREFIX="$STORE/$PREFIX_KEY"
-  rpmdb="$TMP/rpmdb"
-  mkdir "$rpmdb"
-  rpm --dbpath "$rpmdb" --import "$REPO/keys/vcache-archive-keyring.asc"
-  rpmkeys --dbpath "$rpmdb" --checksig --verbose "$PREFIX/Packages/vinyl-cache-42.3.7-1.$RPM_ARCH.rpm" | grep -Eq 'Signature.*: OK$'
-  gpg --homedir "$VERIFY_HOME" --batch --verify "$PREFIX/repodata/repomd.xml.asc" "$PREFIX/repodata/repomd.xml"
-  rpm --import "$REPO/keys/vcache-archive-keyring.asc"
-  python3 -m http.server 18080 --bind 127.0.0.1 --directory "$STORE/vinyl-cache" >/dev/null 2>&1 &
-  SERVER=$!
-  sleep 1
-  REPO_FILE="$TMP/test.repo"
-  cat >"$REPO_FILE" <<EOF
-[test]
-name=Repository publisher test
-baseurl=http://127.0.0.1:18080/rpm/vinyl/$RPM_TARGET
-enabled=1
-gpgcheck=1
-repo_gpgcheck=1
-gpgkey=http://127.0.0.1:18080/vcache-archive-keyring.asc
-EOF
-  dnf --config "$REPO_FILE" --disablerepo='*' --enablerepo=test -y makecache >/dev/null
-  dnf --config "$REPO_FILE" --disablerepo='*' --enablerepo=test -y install vinyl-cache >/dev/null
-  [[ $(rpm -q --qf '%{NEVRA}' vinyl-cache) == "vinyl-cache-42.3.7-1.$RPM_ARCH" ]]
-fi
-
 PURGE_DRY_RUN_LOG="$PURGE/site-1.json" MOCK_R2_LOG="$CALLS/site-1" "$REPO/scripts/publish-site.sh"
 [[ -f "$STORE/vinyl-cache/index.html" ]] || fail "the site publisher did not create the root page"
 [[ -f "$STORE/$PREFIX_KEY/index.html" ]] || fail "the site publisher did not create the target page"
@@ -403,6 +380,8 @@ else
   grep -q 'NVRA' "$STORE/$PREFIX_KEY/index.html" || fail "the target page has no NVRA table"
   grep -q "Packages/vinyl-cache-42.3.7-1.$RPM_ARCH.rpm" "$STORE/$PREFIX_KEY/index.html" ||
     fail "the NVRA table does not link its package"
+  grep -Fq 'Packages/vinyl-vmod-example-1.7.rc1-' "$PREFIX/index.html" || fail "missing normalized RPM link"
+  grep -Fq '>1.7~rc1<' "$PREFIX/index.html" || fail "the VMOD version must come from the RPM header"
 fi
 grep -qxF "$REPOSITORY_PUBLIC_URL/" <<<"$(purged_urls "$PURGE/site-1.json")" ||
   fail "the site publisher did not purge the directory form of the root page"
@@ -430,5 +409,93 @@ expected_purge=$(while IFS= read -r key; do
 done <<<"$changed" | sort -u)
 [[ $(purged_urls "$PURGE/site-3.json" | sort -u) == "$expected_purge" ]] ||
   fail "purged URLs do not match the re-uploaded pages"
+
+for release in 42.3.7-r1 42.3.7-r2; do
+  grep -qF "releases/$release/" "$STORE/$PREFIX_KEY/index.html" || fail "missing release link for $release"
+  grep -qF 'vinyl-vmod-example' "$STORE/$PREFIX_KEY/releases/$release/index.html" || fail "missing archived VMOD"
+done
+[[ $(cat "$STORE/$PREFIX_KEY/current-release") == 42.3.7-r2 ]] || fail "wrong current release"
+
+# Replaying a completed release after the next one must leave all default objects intact.
+default_digests() {
+  (cd "$STORE" && find . -path '*/releases/*' -prune -o -type f -print0 | sort -z | xargs -0 sha256sum)
+}
+before=$(default_digests)
+if "$REPO/scripts/publish-$PUBLISHER.sh" "$STAGE"; then
+  fail "a default publication downgraded the current revision"
+fi
+mv "$STORE/$PREFIX_KEY/current-release" "$TMP/marker"
+if "$REPO/scripts/publish-$PUBLISHER.sh" "$STAGE"; then
+  fail "a repository without a marker accepted an older default release"
+fi
+mv "$TMP/marker" "$STORE/$PREFIX_KEY/current-release"
+PUBLISH_MODE=archive PURGE_DRY_RUN_LOG="$PURGE/archive.json" "$REPO/scripts/publish-$PUBLISHER.sh" "$STAGE"
+[[ $(default_digests) == "$before" ]] || fail "archive publication changed default objects"
+grep -qF '/releases/42.3.7-r1/' "$PURGE/archive.json" || fail "archive purge was not recorded"
+
+# Removing a VMOD changes no remaining payload bytes, but must still fail under the same release ID.
+mkdir "$TMP/subset"
+cp "$STAGE"/vinyl-cache* "$TMP/subset/"
+seal_stage "$TMP/subset" "$TAG"
+if PUBLISH_MODE=archive "$REPO/scripts/publish-$PUBLISHER.sh" "$TMP/subset"; then
+  fail "changed package set replaced an archived release"
+fi
+
+VERIFY_HOME="$TMP/verify"
+mkdir -m 700 "$VERIFY_HOME"
+gpg --homedir "$VERIFY_HOME" --batch --import "$REPO/keys/vcache-archive-keyring.asc" >/dev/null
+chmod 755 "$TMP" "$REPO" "$STORE"
+chmod -R a+rX "$REPO/keys" "$STORE"
+
+if [[ $FORMAT == deb ]]; then
+  gpg --homedir "$VERIFY_HOME" --batch --verify "$PREFIX/dists/stable/Release.gpg" "$PREFIX/dists/stable/Release"
+  gpg --homedir "$VERIFY_HOME" --batch --verify "$PREFIX/dists/stable/InRelease"
+  SOURCE_FILE="$TMP/test.sources"
+  use_apt_source() {
+    sed -e "s|$REPOSITORY_PUBLIC_URL|file://$STORE/vinyl-cache|" \
+        -e "s|/etc/apt/keyrings/|$REPO/keys/|" "$1" >"$SOURCE_FILE"
+    apt-get "${apt_opts[@]}" -o APT::Get::List-Cleanup=0 update >/dev/null
+  }
+  apt_opts=(-o Dir::Etc::sourcelist="$SOURCE_FILE" -o Dir::Etc::sourceparts=-)
+  chmod 777 "$TMP"
+  use_apt_source "$STORE/$CLIENT_KEY"
+  apt-cache "${apt_opts[@]}" policy vinyl-cache | grep -F 'Candidate: 42.3.7-2'
+  use_apt_source "$PREFIX/vcache-vinyl.sources"
+  (
+    cd "$TMP"
+    apt-get "${apt_opts[@]}" download vinyl-cache vinyl-vmod-example >/dev/null
+  )
+  actual=$(for field in Package Version Architecture; do dpkg-deb -f "$TMP/vinyl-cache_42.3.7-1_$DEB_ARCH.deb" "$field"; done)
+  [[ $actual == $'vinyl-cache\n42.3.7-1\n'"$DEB_ARCH" ]]
+  actual=$(for field in Package Version Architecture; do dpkg-deb -f "$TMP/vinyl-vmod-example_1.7-1~vinyl42.3.7.1_$DEB_ARCH.deb" "$field"; done)
+  [[ $actual == $'vinyl-vmod-example\n1.7-1~vinyl42.3.7.1\n'"$DEB_ARCH" ]]
+  apt-get "${apt_opts[@]}" -y install vinyl-cache >/dev/null
+  apt-get "${apt_opts[@]}" -y install vinyl-vmod-example >/dev/null
+  [[ $(dpkg-query -W -f='${Version}\t${Architecture}' vinyl-cache) == $'42.3.7-1\t'"$DEB_ARCH" ]]
+  [[ $(dpkg-query -W -f='${Version}\t${Architecture}' vinyl-vmod-example) == $'1.7-1~vinyl42.3.7.1\t'"$DEB_ARCH" ]]
+else
+  rpmdb="$TMP/rpmdb"
+  mkdir "$rpmdb"
+  rpm --dbpath "$rpmdb" --import "$REPO/keys/vcache-archive-keyring.asc"
+  rpmkeys --dbpath "$rpmdb" --checksig --verbose "$PREFIX/Packages/vinyl-cache-42.3.7-1.$RPM_ARCH.rpm" | grep -Eq 'Signature.*: OK$'
+  gpg --homedir "$VERIFY_HOME" --batch --verify "$PREFIX/repodata/repomd.xml.asc" "$PREFIX/repodata/repomd.xml"
+  rpm --import "$REPO/keys/vcache-archive-keyring.asc"
+  python3 -m http.server 18080 --bind 127.0.0.1 --directory "$STORE/vinyl-cache" >/dev/null 2>&1 &
+  SERVER=$!
+  sleep 1
+  REPO_FILE="$TMP/test.repo"
+  use_rpm_source() {
+    sed -e "s|$REPOSITORY_PUBLIC_URL|http://127.0.0.1:18080|g" -e 's/^\[.*\]$/[test]/' "$1" >"$REPO_FILE"
+    dnf "${dnf_opts[@]}" -y --refresh makecache >/dev/null
+  }
+  dnf_opts=(--config "$REPO_FILE" --disablerepo='*' --enablerepo=test)
+  use_rpm_source "$STORE/$CLIENT_KEY"
+  dnf "${dnf_opts[@]}" list --available vinyl-cache | grep -F '42.3.7-2'
+  use_rpm_source "$PREFIX/vcache-vinyl.repo"
+  dnf "${dnf_opts[@]}" -y install vinyl-cache >/dev/null
+  dnf "${dnf_opts[@]}" -y install vinyl-vmod-example >/dev/null
+  [[ $(rpm -q --qf '%{NEVRA}' vinyl-cache) == "vinyl-cache-42.3.7-1.$RPM_ARCH" ]]
+  [[ $(rpm -q --qf '%{NEVRA}' vinyl-vmod-example) == "vinyl-vmod-example-1.7~rc1-1.vinyl42.3.7.1.$RPM_ARCH" ]]
+fi
 
 printf 'ok - %s publish round trip\n' "$FORMAT"

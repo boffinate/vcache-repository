@@ -49,30 +49,49 @@ release_sig="$TREE/dists/stable/Release.gpg"
 gpg --batch --verify "$release_sig" "$release" >/dev/null
 gpg --batch --verify "$inrelease" >/dev/null
 
-CLIENT="$TMP/vcache-$FAMILY.sources"
-cat >"$CLIENT" <<EOF
-Types: deb
-URIs: ${REPOSITORY_PUBLIC_URL%/}/apt/$FAMILY/$TARGET
-Suites: stable
-Components: main
-Architectures: $ARCH
-Signed-By: /etc/apt/keyrings/vcache-archive-keyring.asc
-EOF
-
-PREFIX="vinyl-cache/apt/$FAMILY/$TARGET"
-r2_setup
-r2_public_key_once "$ROOT/keys/vcache-archive-keyring.asc" "vinyl-cache/vcache-archive-keyring.asc"
+pool_files=()
+pool_digests=()
 while IFS= read -r -d '' pool_file; do
   expected=$(sha256_file "$pool_file")
   source_file=${stage_package_by_digest[$expected]:-}
   [[ -n $source_file ]] || die "generated pool file does not match a validated stage package"
   cmp --silent "$source_file" "$pool_file" || die "generated pool file differs from its validated stage package"
-  r2_package_once "$pool_file" "$PREFIX/${pool_file#"$TREE"/}" "$expected"
+  pool_files+=("$pool_file")
+  pool_digests+=("$expected")
 done < <(find "$TREE/pool" -type f -print0 | sort -z)
+(( ${#pool_files[@]} == ${#packages[@]} )) || die "generated pool does not contain the complete validated package set"
 
-upload_tree "$TREE/dists" "$PREFIX/dists" "stable/Release" "stable/Release.gpg" "stable/InRelease"
-r2_put "$CLIENT" "$PREFIX/vcache-$FAMILY.sources" "text/plain" "$CACHE_METADATA"
-r2_put "$release" "$PREFIX/dists/stable/Release" "application/octet-stream" "$CACHE_METADATA"
-r2_put "$release_sig" "$PREFIX/dists/stable/Release.gpg" "application/pgp-signature" "$CACHE_METADATA"
-r2_put "$inrelease" "$PREFIX/dists/stable/InRelease" "application/octet-stream" "$CACHE_METADATA"
+publish_apt() {
+  local prefix=$1 client="$TMP/vcache-$FAMILY.sources" i
+  cat >"$client" <<EOF
+Types: deb
+URIs: ${REPOSITORY_PUBLIC_URL%/}/${prefix#vinyl-cache/}
+Suites: stable
+Components: main
+Architectures: $ARCH
+Signed-By: /etc/apt/keyrings/vcache-archive-keyring.asc
+EOF
+  for i in "${!pool_files[@]}"; do
+    r2_package_once "${pool_files[$i]}" "$prefix/${pool_files[$i]#"$TREE"/}" "${pool_digests[$i]}"
+  done
+  upload_tree "$TREE/dists" "$prefix/dists" "stable/Release" "stable/Release.gpg" "stable/InRelease"
+  r2_put "$release" "$prefix/dists/stable/Release" "application/octet-stream" "$CACHE_METADATA"
+  r2_put "$release_sig" "$prefix/dists/stable/Release.gpg" "application/pgp-signature" "$CACHE_METADATA"
+  r2_put "$inrelease" "$prefix/dists/stable/InRelease" "application/octet-stream" "$CACHE_METADATA"
+  r2_put "$client" "$prefix/vcache-$FAMILY.sources" "text/plain" "$CACHE_METADATA"
+}
+
+PREFIX="vinyl-cache/apt/$FAMILY/$TARGET"
+ARCHIVE="$PREFIX/releases/$RELEASE_ID"
+r2_setup
+if [[ $PUBLISH_MODE == current ]]; then
+  check_current_release "$PREFIX" pool "$TMP"
+fi
+r2_public_key_once "$ROOT/keys/vcache-archive-keyring.asc" "vinyl-cache/vcache-archive-keyring.asc"
+reserve_archive "$ARCHIVE" "$STAGE/SHA256SUMS"
+publish_apt "$ARCHIVE"
+if [[ $PUBLISH_MODE == current ]]; then
+  publish_apt "$PREFIX"
+  record_current_release "$PREFIX" "$TMP/current-release"
+fi
 purge_flush
