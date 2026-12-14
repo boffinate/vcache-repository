@@ -104,7 +104,8 @@ repo_gpgcheck=1
 gpgkey=${REPOSITORY_PUBLIC_URL%/}/vcache-archive-keyring.asc
 sslverify=1
 EOF
-  if [[ $FAMILY == varnish ]] && ! rpm -qp --qf '%{NAME}\n' "$STAGE"/*.rpm | grep -qx varnish; then
+  # Drain RPM output: an early grep exit can make pipefail misclassify a present engine.
+  if [[ $FAMILY == varnish ]] && ! rpm -qp --qf '%{NAME}\n' "$STAGE"/*.rpm | grep -x varnish >/dev/null; then
     cat >>"$client" <<'EOF'
 
 [varnish]

@@ -184,16 +184,18 @@ EOF
 
 build_rpm() {
   local revision=$1 destination=$2 package version release requires asset
+  local family=${3:-vinyl} runtime=vinyl-cache
+  if [[ $family == varnish ]]; then runtime=varnish; fi
   local topdir="$TMP/rpmbuild-$revision"
   mkdir -p "$topdir/SPECS"
-  for package in vinyl-cache vinyl-cache-devel vinyl-vmod-example; do
+  for package in "$runtime" "$runtime-devel" "$family-vmod-example"; do
     version=42.3.7
     release=$revision
     requires=
-    if [[ $package == vinyl-vmod-example ]]; then
+    if [[ $package == "$family-vmod-example" ]]; then
       version=1.7~rc1
-      release="1.vinyl42.3.7.$revision"
-      requires="Requires: vinyl-cache = 42.3.7-$revision"
+      release="1.${family}42.3.7.$revision"
+      requires="Requires: $runtime = 42.3.7-$revision"
     fi
     cat >"$topdir/SPECS/$package.spec" <<EOF
 Name: $package
@@ -496,6 +498,15 @@ else
   dnf "${dnf_opts[@]}" -y install vinyl-vmod-example >/dev/null
   [[ $(rpm -q --qf '%{NEVRA}' vinyl-cache) == "vinyl-cache-42.3.7-1.$RPM_ARCH" ]]
   [[ $(rpm -q --qf '%{NEVRA}' vinyl-vmod-example) == "vinyl-vmod-example-1.7~rc1-1.vinyl42.3.7.1.$RPM_ARCH" ]]
+  legacy_varnish="$TMP/stage-varnish"
+  mkdir "$legacy_varnish"
+  build_rpm 1 "$legacy_varnish" varnish
+  seal_stage "$legacy_varnish" "varnish-42.3.7-r1-$RPM_TARGET"
+  PUBLISH_MODE=archive "$REPO/scripts/publish-rpm.sh" "$legacy_varnish"
+  legacy_client="$STORE/vinyl-cache/rpm/varnish/$RPM_TARGET/releases/42.3.7-r1/vcache-varnish.repo"
+  if grep -Fq packages.varnish-software.com "$legacy_client"; then
+    fail "legacy Varnish archive unexpectedly enabled the official engine provider"
+  fi
 fi
 
 printf 'ok - %s publish round trip\n' "$FORMAT"
