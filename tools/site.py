@@ -425,13 +425,13 @@ def release_selector(versions: list[str], active: str, has_current: bool, select
                            else f'<li><a href="{href}">{label}</a></li>' for version, label, href in choices)
     description = "Current follows updates. " if has_current else ""
     if versions:
-        description += "Numbered releases stay on the selected version and package revision."
+        description += "Numbered releases retain the selected package set."
     return ('<h2 id="releases">Releases</h2>\n'
             f'<nav aria-labelledby="releases"><ul class="releases">{choices_html}</ul></nav>\n'
             f'<p>{description}</p>')
 
 
-def install_instructions(fmt: str, engine: str, client: str, default: str = "", fixed: bool = False) -> str:
+def install_instructions(fmt: str, engine: str, client: str, default: str = "", fixed: bool = False, official: bool = False) -> str:
     home = "../../../../../" if fixed else "../../../"
     if fmt == "deb":
         destination = "/etc/apt/sources.list.d/vcache.sources"
@@ -453,6 +453,8 @@ def install_instructions(fmt: str, engine: str, client: str, default: str = "", 
         f"<pre><code>{refresh}\n{install} {html.escape(engine)}</code></pre>",
         f"<p>To add a VMOD, {vmod_steps}</p>",
     ]
+    if official:
+        steps.insert(1, '<p>Varnish Software supplies the engine and SDK; this repository supplies additional VMODs. Install both repository keys using the setup instructions. Existing third-party engine installations need an explicit migration.</p>')
     if fixed:
         switch = "Choose another release above to change versions."
         if default:
@@ -511,6 +513,7 @@ def repository_sections(row: dict, family: str, path: str, versions: list[str], 
 
     extras = {}
     active_rpms = {}
+    active_overlay = False
     for version in versions:
         fixed = f"{path}releases/{version}/"
         if fmt == "deb":
@@ -518,34 +521,51 @@ def repository_sections(row: dict, family: str, path: str, versions: list[str], 
             stanzas = parse_packages(inputs.get(key, ""))
             # An unversioned fallback could select a different build from the system distribution.
             expected = version.replace("-r", "-")
-            if [stanza.get("Version") for stanza in stanzas if stanza.get("Package") == engine] != [expected]:
+            overlay = family == "varnish" and stanzas and all(stanza.get("Package", "").startswith("varnish-vmod-") for stanza in stanzas)
+            source_version = version.split("-r")[0]
+            if overlay and not all(stanza.get("Version", "").startswith(source_version + "+vmod") for stanza in stanzas):
+                raise SiteError(f"overlay source version disagrees with {version}: {key}")
+            if not overlay and [stanza.get("Version") for stanza in stanzas if stanza.get("Package") == engine] != [expected]:
                 raise SiteError(f"APT index must contain exactly one {engine} at {expected}: {key}")
             if any(fixed + stanza.get("Filename", "") not in keys for stanza in stanzas):
                 raise SiteError(f"missing package from APT index: {key}")
             package_table = deb_table(stanzas, "Packages")
-            exact_name = f"{engine}={expected}"
+            exact_name = f"\"varnish={source_version}-*\"" if overlay else f"{engine}={expected}"
         else:
             files = rpm_files(tree, fixed)
             key = PREFIX + fixed + RPM_INDEX
             index = parse_rpm_index(inputs.get(key, ""), key, files)
             engines = [nvra for nvra in index.values() if nvra["name"] == engine]
-            if len(engines) != 1:
+            overlay = family == "varnish" and index and all(item["name"].startswith("varnish-vmod-") for item in index.values())
+            if not overlay and len(engines) != 1:
                 raise SiteError(f"RPM index must contain exactly one {engine} package: {key}")
             # The producer's asset filename can differ from the native RPM version.
-            runtime = engines[0]
-            if f"{runtime['version']}-r{runtime['release'].split('.')[0]}" != version:
-                raise SiteError(f"RPM index does not match {version}: {key}")
-            exact_name = "{name}-{version}-{release}.{arch}".format_map(runtime)
+            if overlay:
+                source_version = version.split("-r")[0]
+                if not all(item["version"] == source_version for item in index.values()):
+                    raise SiteError(f"overlay source version disagrees with {version}: {key}")
+                exact_name = f"varnish-{source_version}"
+            else:
+                runtime = engines[0]
+                if f"{runtime['version']}-r{runtime['release'].split('.')[0]}" != version:
+                    raise SiteError(f"RPM index does not match {version}: {key}")
+                exact_name = "{name}-{version}-{release}.{arch}".format_map(runtime)
             package_table = rpm_table(files, index, "Packages")
             if version == active:
                 active_rpms = index
+        if version == active:
+            active_overlay = bool(overlay)
         extras[fixed] = "\n".join((release_selector(versions, active, has_current, version),
-                                   install_instructions(fmt, exact_name, filename, default, fixed=True),
+                                   install_instructions(fmt, exact_name, filename, default, fixed=True, official=bool(overlay)),
                                    package_table))
 
     sections = [release_selector(versions, active, has_current, "" if has_current else None)]
     if current_config_exists:
-        sections.append(install_instructions(fmt, engine, current_config))
+        initial_engine = engine
+        if active_overlay:
+            source_version = active.split("-r")[0]
+            initial_engine = f'"varnish={source_version}-*"' if fmt == "deb" else f"varnish-{source_version}"
+        sections.append(install_instructions(fmt, initial_engine, current_config, official=active_overlay))
     if fmt == "deb":
         text = inputs.get(PREFIX + path + packages)
         if has_current and text is not None:

@@ -104,6 +104,19 @@ repo_gpgcheck=1
 gpgkey=${REPOSITORY_PUBLIC_URL%/}/vcache-archive-keyring.asc
 sslverify=1
 EOF
+  if [[ $FAMILY == varnish ]] && ! rpm -qp --qf '%{NAME}\n' "$STAGE"/*.rpm | grep -qx varnish; then
+    cat >>"$client" <<'EOF'
+
+[varnish]
+name=Official Varnish
+baseurl=https://packages.varnish-software.com/varnish/el/$releasever/$basearch
+repo_gpgcheck=1
+enabled=1
+gpgcheck=0
+gpgkey=https://packages.varnish-software.com/varnish/varnish.pub.asc
+sslverify=1
+EOF
+  fi
   for signed in "$TREE/Packages/"*.rpm; do
     r2_package_once "$signed" "$prefix/Packages/${signed##*/}" "$(sha256_file "$signed")"
   done

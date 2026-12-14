@@ -1,6 +1,6 @@
 # Varnish Cache and Vinyl Cache package repository
 
-The current repositories provide signed Debian and RPM packages for Varnish Cache 9.1.1, Vinyl Cache 9.1.1 and compatible VMODs. We publish packages for these systems.
+The repositories provide signed Debian and RPM packages for Vinyl Cache and additional Varnish VMODs. Starting with Varnish `9.1.1-r4`, Varnish Software supplies the engine, SDK and its own VMODs through its official repository; our repository supplies additional VMODs such as cachetag. Earlier fixed Varnish releases retain our source-built engine packages. We publish packages for these systems.
 
 - Debian 13 on amd64 and arm64
 - Ubuntu 26.04 on amd64 and arm64
@@ -8,7 +8,7 @@ The current repositories provide signed Debian and RPM packages for Varnish Cach
 
 Open [Targets](https://packages.boffinate.com/vinyl-cache/#targets) and choose your system, architecture and engine. **Current** follows new releases. To stay on an older build, choose its version and revision under **Releases**. For example, `9.1.0-r4` means engine 9.1.0, package revision 4. Only builds listed there have a fixed repository for that target.
 
-VMODs depend on the exact engine build. Choose the repository that matches your installed engine to add a VMOD without upgrading. A fixed repository keeps that package set and receives no later fixes. Switching repositories does not downgrade installed packages or prevent updates from other configured sources.
+Vinyl VMODs and legacy Varnish VMODs depend on the exact engine build. New Varnish VMODs depend on the official runtime and its strict ABI capability, allowing compatible engine packaging revisions without a VMOD rebuild. Choose the repository that matches your installed engine to add a VMOD without upgrading. A fixed repository keeps that package set and receives no later fixes. Switching repositories does not downgrade installed packages or prevent updates from other configured sources.
 
 Read the [package release notes](CHANGELOG.md) for new or retired packages, compatibility changes, and actions to take before upgrading. Changes marked Unreleased are not yet published.
 
@@ -33,6 +33,11 @@ fingerprint=AED8146A22F2973E48AE6A1118361320BD4BACCD
 
 sudo apt-get update
 sudo apt-get install -y ca-certificates curl gnupg
+if [ "$family" = varnish ]; then
+  curl -fsSL https://packages.varnish-software.com/varnish/varnish.pub.asc -o /tmp/varnish.pub.asc
+  sudo install -d -m 0755 /etc/apt/keyrings
+  sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/varnish.gpg /tmp/varnish.pub.asc
+fi
 sudo install -d -m 0755 /etc/apt/keyrings
 curl -fsS "$url/vcache-archive-keyring.asc" -o /tmp/vcache-archive-keyring.asc
 test "$(gpg --show-keys --with-colons /tmp/vcache-archive-keyring.asc | awk -F: '$1 == "fpr" {print $10; exit}')" = "$fingerprint"
@@ -116,6 +121,24 @@ With the Vinyl `9.1.0-r4` repository enabled, select the version and release fro
 sudo dnf install vinyl-cache-9.1.0-4.el10
 sudo dnf install vinyl-vmod-cachetag-1.0.3-1.vinyl9.1.0.4.el10
 ~~~
+
+## Migrating an existing Varnish installation
+
+Varnish `9.1.1-r4` and later are VMOD-only package sets. Configure both repository keys and download the new Varnish repository configuration before migration. The APT configuration includes the official Varnish source; the RPM configuration includes a separate official repository section. Our RPMs retain package and metadata signature checks. The official RPM repository authenticates its metadata (`repo_gpgcheck=1`) and distributes unsigned individual RPMs (`gpgcheck=0` in that section only).
+
+An installed `varnish` revision 3 sorts above official revision 1. A normal upgrade will not perform this migration. Inventory installed `varnish-vmod-*` packages, choose replacements and review the complete native transaction in a maintenance window. APT needs an explicit official engine version and `--allow-downgrades`; DNF needs an explicit engine version and may require `--allowerasing`. Include any installed development package and every retained VMOD in that transaction. Inspect removals before accepting it, review service/configuration differences, and verify VCL imports before restarting.
+
+Official module ownership also changes some package names:
+
+- `varnish-vmod-cfg` → `vmod-cfg`
+- `varnish-vmod-digest` → `vmod-digest`
+- `varnish-vmod-geoip2` → `vmod-geoip2`
+- `varnish-vmod-oidc` → `vmod-oidc`
+- `varnish-vmod-redis` → `vmod-redis`
+- `varnish-vmod-uuid` → `vmod-uuid`
+- `varnish-vmod-varnish-modules` → `varnish-modules`
+
+Our `varnish-vmod-cachetag` and other additional VMODs retain their package names. Their new versions identify the engine source, VMOD source and independent VMOD packaging revision; the `rN` repository release identifies the whole published VMOD set. We tested explicit Debian and RPM migrations from our real revision 3 packages to official revision 1, including cachetag upgrade and cfg replacement. See the producer's [adoption and migration notes](https://github.com/boffinate/vcache-packaging/blob/main/docs/official-varnish-adoption.md).
 
 ## Updates and removal
 

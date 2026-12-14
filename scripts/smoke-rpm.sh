@@ -22,6 +22,9 @@ smoke_with_retries docker run --rm --platform "$PLATFORM" -v "$STAGE:/stage:ro" 
   for file in /stage/*.rpm; do
     packages+=("$(rpm -qp --qf "%{NEVRA}" "$file")")
   done
+  if grep -Fq "packages.varnish-software.com" /etc/yum.repos.d/vcache.repo; then
+    packages+=("varnish-$3")
+  fi
   dnf -y install "${packages[@]}"
   for file in /stage/*.rpm; do
     package=$(rpm -qp --qf "%{NAME}" "$file")
@@ -29,4 +32,4 @@ smoke_with_retries docker run --rm --platform "$PLATFORM" -v "$STAGE:/stage:ro" 
     actual_nevra=$(rpm -q --qf "%{NEVRA}" "$package")
     test "$actual_nevra" = "$expected_nevra"
   done
-' "$URL" "$REPOSITORY_GPG_FINGERPRINT" "$config/vcache-$FAMILY.repo"
+' "$URL" "$REPOSITORY_GPG_FINGERPRINT" "$config/vcache-$FAMILY.repo" "${RELEASE_ID%-r*}"

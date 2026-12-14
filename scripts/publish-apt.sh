@@ -27,7 +27,9 @@ shopt -s nullglob
 packages=("$STAGE"/*.deb)
 (( ${#packages[@]} > 0 )) || die "no Debian packages in stage"
 declare -A stage_package_by_digest
+VARNISH_ENGINE_IN_STAGE=false
 for package in "${packages[@]}"; do
+  if [[ $FAMILY == varnish ]] && [[ $(dpkg-deb -f "$package" Package) == varnish ]]; then VARNISH_ENGINE_IN_STAGE=true; fi
   digest=$(sha256_file "$package")
   existing=${stage_package_by_digest[$digest]:-}
   if [[ -n $existing ]]; then
@@ -71,6 +73,21 @@ Components: main
 Architectures: $ARCH
 Signed-By: /etc/apt/keyrings/vcache-archive-keyring.asc
 EOF
+  if [[ $FAMILY == varnish && $VARNISH_ENGINE_IN_STAGE == false ]]; then
+    . /etc/os-release
+    [[ $TARGET == "$ID-$VERSION_ID-"* && -n ${VERSION_CODENAME:-} ]] || die "official repository target disagrees with the native publisher"
+    upstream_distribution=$ID
+    upstream_suite=$VERSION_CODENAME
+    cat >>"$client" <<EOF
+
+Types: deb
+URIs: https://packages.varnish-software.com/varnish/$upstream_distribution
+Suites: $upstream_suite
+Components: main
+Architectures: $ARCH
+Signed-By: /etc/apt/keyrings/varnish.gpg
+EOF
+  fi
   for i in "${!pool_files[@]}"; do
     r2_package_once "${pool_files[$i]}" "$prefix/${pool_files[$i]#"$TREE"/}" "${pool_digests[$i]}"
   done

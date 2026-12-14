@@ -147,6 +147,32 @@ def test_tag_revision_binds_native_metadata() -> None:
             release.package_metadata = original
 
 
+def test_overlay_requires_one_native_abi_without_engine_payloads() -> None:
+    root = Path(__file__).parents[1]
+    original_meta, original_run = release.package_metadata, release._run
+    with tempfile.TemporaryDirectory() as directory:
+        stage = Path(directory)
+        package = stage / 'varnish-vmod-cachetag_42.3.7+vmod1.2.3-9_amd64.deb'
+        package.write_bytes(b'published VMOD')
+        (stage / 'SHA256SUMS').write_text(f'{release.sha256(package)}  {package.name}\n')
+        fields = dict(name='varnish-vmod-cachetag', version='42.3.7+vmod1.2.3-9', arch='amd64', release='')
+        deps = ['varnish, varnishd-abi-' + 'a' * 40]
+        release.package_metadata = lambda path, fmt: fields
+        release._run = lambda args: deps[0]
+        try:
+            tag = 'varnish-42.3.7-r2-debian-13-amd64'
+            release.validate_stage(stage, tag, root / 'routes.tsv')
+            deps[0] = 'varnish'
+            rejects(lambda: release.validate_stage(stage, tag, root / 'routes.tsv'), 'ABI dependency missing')
+            deps[0] = 'varnish (= 42.3.7-1), varnishd-abi-' + 'a' * 40
+            rejects(lambda: release.validate_stage(stage, tag, root / 'routes.tsv'), 'exact dependency prevented revision reuse')
+            deps[0] = 'varnish, varnishd-abi-' + 'a' * 40
+            fields['version'] = '42.3.8+vmod1.2.3-9'
+            rejects(lambda: release.validate_stage(stage, tag, root / 'routes.tsv'), 'wrong engine source version accepted')
+        finally:
+            release.package_metadata, release._run = original_meta, original_run
+
+
 def test_fetch_requires_immutable_release() -> None:
     original_api = release.api_json
     original_fetch = release.fetch_asset
@@ -346,7 +372,7 @@ def test_site_release_pages() -> None:
     versions = re.findall(r'href="releases/([^/]+)/"', target)
     expect(versions == ["9.1.10-r2", "9.1.1-r10", "9.1.1-r3", "9.1.0-r4"],
            "the selector sorts engine versions and revisions numerically")
-    expect("Current follows updates. Numbered releases stay on the selected version and package revision." in target,
+    expect("Current follows updates. Numbered releases retain the selected package set." in target,
            "the selector explains how the current and numbered repositories behave")
     older = pages[apt + "releases/9.1.0-r4/index.html"]
     expect('aria-current="page">9.1.0-r4' in older and 'href="../../">Current' in older and
@@ -395,6 +421,30 @@ def test_site_release_pages() -> None:
            "a target with fixed releases and no default remains browsable")
 
 
+def test_overlay_pages_do_not_require_engine_payloads() -> None:
+    apt = "apt/varnish/debian-13-amd64/"
+    fixed = apt + "releases/42.3.7-r2/"
+    packages = "dists/stable/main/binary-amd64/Packages"
+    payload = "pool/main/v/varnish-vmod-example/module.deb"
+    stanza = f"Package: varnish-vmod-example\nVersion: 42.3.7+vmod1.2.3-9\nArchitecture: amd64\nFilename: {payload}\nSize: 5\n"
+    keys = {apt + "dists/stable/InRelease", apt + "vcache-varnish.sources", fixed + payload}
+    inputs = {site.PREFIX + apt + "current-release": "42.3.7-r2\n", site.PREFIX + fixed + packages: stanza, site.PREFIX + apt + packages: stanza}
+    pages = site.repository_sections(dict(format="deb", arch="amd64"), "varnish", apt, ["42.3.7-r2"], keys, {}, inputs)
+    expect("Varnish Software supplies the engine" in pages[fixed], "overlay pages explain engine ownership")
+    expect("varnish=42.3.7-*" in pages[apt], "initial engine selection permits upstream packaging revisions")
+    expect("42.3.7+vmod1.2.3-9" in pages[fixed], "independent module versions are shown")
+    bad = {**inputs, site.PREFIX + fixed + packages: stanza.replace("42.3.7+vmod", "42.3.8+vmod")}
+    raises(lambda: site.repository_sections(dict(format="deb", arch="amd64"), "varnish", apt, ["42.3.7-r2"], keys, {}, bad), site.SiteError, "wrong overlay engine version was displayed")
+    rpm = "rpm/varnish/el10-x86_64/"
+    fixed = rpm + "releases/42.3.7-r2/"
+    name = "varnish-vmod-example-42.3.7-1.vmod1.2.3.9.el10.x86_64.rpm"
+    keys = {rpm + "repodata/repomd.xml", "rpm/varnish/vcache-varnish.repo", fixed + "Packages/" + name}
+    tree = site.build_tree([dict(path=fixed + "Packages/" + name, size=5, modified="")])
+    inputs = {site.PREFIX + rpm + "current-release": "42.3.7-r2\n", site.PREFIX + fixed + site.RPM_INDEX: f"{name}\tvarnish-vmod-example\t42.3.7\t1.vmod1.2.3.9.el10\tx86_64\n"}
+    pages = site.repository_sections(dict(format="rpm", arch="x86_64"), "varnish", rpm, ["42.3.7-r2"], keys, tree, inputs)
+    expect("Varnish Software supplies the engine" in pages[fixed] and "varnish-42.3.7" in pages[rpm], "RPM overlay pages require no engine asset")
+
+
 def test_purge_batching() -> None:
     urls = [f"https://packages.test.invalid/vinyl-cache/pool/p{number:04d}.deb" for number in range(250)]
     groups = purge.batches(urls + urls[:40])
@@ -422,6 +472,16 @@ def test_workflow_keeps_secrets_after_validation() -> None:
     expect("GITHUB_TOKEN: ${{ github.token }}" in workflow, "GitHub release fetch is authenticated")
     expect("retention-days: 1" in workflow, "unsigned package handoff has minimal retention")
     scripts = "\n".join(path.read_text() for path in (root / "scripts").glob("*.sh"))
+    official_section = """[varnish]
+name=Official Varnish
+baseurl=https://packages.varnish-software.com/varnish/el/$releasever/$basearch
+repo_gpgcheck=1
+enabled=1
+gpgcheck=0
+gpgkey=https://packages.varnish-software.com/varnish/varnish.pub.asc
+sslverify=1"""
+    expect(scripts.count(official_section) == 1, "only the official provider uses metadata signatures without individual RPM signatures")
+    scripts = scripts.replace(official_section, "")
     for forbidden in ("sync --delete", "trusted=yes", "gpgcheck=0", "repo_gpgcheck=0"):
         expect(forbidden not in scripts, f"forbidden publication option: {forbidden}")
     expect("--if-none-match '*'" in scripts, "immutable objects use atomic conditional creation")
@@ -542,8 +602,8 @@ def test_verify_workflow_lints_and_exercises_publishers() -> None:
 def main() -> int:
     for test in (test_routes_and_tag, test_strict_checksums,
                  test_release_asset_names_reserve_handoff_markers, test_revision_order_inputs,
-                 test_tag_revision_binds_native_metadata, test_fetch_requires_immutable_release,
-                 test_markdown_subset, test_site_generator, test_site_release_pages, test_purge_batching,
+                 test_tag_revision_binds_native_metadata, test_overlay_requires_one_native_abi_without_engine_payloads, test_fetch_requires_immutable_release,
+                 test_markdown_subset, test_site_generator, test_site_release_pages, test_overlay_pages_do_not_require_engine_payloads, test_purge_batching,
                  test_workflow_keeps_secrets_after_validation,
                  test_workflow_bootstraps_native_validation_and_container_actions,
                  test_smokes_retry_with_exact_installed_metadata,

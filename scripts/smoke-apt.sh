@@ -15,6 +15,10 @@ smoke_with_retries docker run --rm --platform "$PLATFORM" -v "$STAGE:/stage:ro" 
   curl --fail --silent --show-error "$0/vcache-archive-keyring.asc" -o /etc/apt/keyrings/vcache-archive-keyring.asc
   test "$(gpg --show-keys --with-colons /etc/apt/keyrings/vcache-archive-keyring.asc | awk -F: '\''$1 == "fpr" {print $10; exit}'\'')" = "$1"
   curl --fail --silent --show-error "$2" -o /etc/apt/sources.list.d/vcache.sources
+  if grep -Fq "packages.varnish-software.com" /etc/apt/sources.list.d/vcache.sources; then
+    curl --fail --silent --show-error https://packages.varnish-software.com/varnish/varnish.pub.asc -o /tmp/varnish.asc
+    gpg --batch --dearmor -o /etc/apt/keyrings/varnish.gpg /tmp/varnish.asc
+  fi
   apt-get update
   # Distro VMOD versions can sort above upstream versions while requiring a
   # different engine ABI. Test the validated release, not that other candidate.
@@ -22,6 +26,9 @@ smoke_with_retries docker run --rm --platform "$PLATFORM" -v "$STAGE:/stage:ro" 
   for file in /stage/*.deb; do
     packages+=("$(dpkg-deb -f "$file" Package)=$(dpkg-deb -f "$file" Version)")
   done
+  if grep -Fq "packages.varnish-software.com" /etc/apt/sources.list.d/vcache.sources; then
+    packages+=("varnish=$3-*")
+  fi
   apt-get install -y "${packages[@]}"
   for file in /stage/*.deb; do
     package=$(dpkg-deb -f "$file" Package)
@@ -31,4 +38,4 @@ smoke_with_retries docker run --rm --platform "$PLATFORM" -v "$STAGE:/stage:ro" 
     actual=$(dpkg-query -W -f="\${Version}\t\${Architecture}" "$package")
     test "$actual" = "$expected"
   done
-' "$URL" "$REPOSITORY_GPG_FINGERPRINT" "$config/vcache-$FAMILY.sources"
+' "$URL" "$REPOSITORY_GPG_FINGERPRINT" "$config/vcache-$FAMILY.sources" "${RELEASE_ID%-r*}"

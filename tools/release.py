@@ -189,6 +189,29 @@ def package_revision(meta: dict[str, str], family: str, engine_version: str, fmt
     return revision
 
 
+def overlay_abi(path: Path, meta: dict, engine_version: str, fmt: str) -> str:
+    if not meta["name"].startswith("varnish-vmod-"):
+        raise ValidationError("official-provider release contains an engine or foreign package")
+    if fmt == "deb":
+        if not re.fullmatch(re.escape(engine_version) + r"\+vmod.+-[1-9][0-9]*", meta["version"]):
+            raise ValidationError("overlay version disagrees with the Varnish source version")
+        deps = [dep.strip() for dep in _run(["dpkg-deb", "-f", str(path), "Depends"]).split(",")]
+        abis = [dep for dep in deps if re.fullmatch(r"varnishd-abi-[a-f0-9]{40}", dep)]
+        runtime = "varnish"
+    else:
+        if meta["version"] != engine_version or not re.fullmatch(r"1\.vmod.+\.[1-9][0-9]*(?:\.el10(?:[._][A-Za-z0-9]+)*)?", meta["release"]):
+            raise ValidationError("overlay version disagrees with the Varnish source version")
+        isa = {"x86_64": "(x86-64)", "aarch64": "(aarch-64)"}[meta["arch"]]
+        runtime = "varnish" + isa
+        deps = _run(["rpm", "-qp", "--requires", str(path)]).splitlines()
+        abis = [dep for dep in deps if re.fullmatch(r"varnishd\(abi\)" + re.escape(isa) + r" = [a-f0-9]{40}", dep)]
+    if runtime not in deps or len(abis) != 1:
+        raise ValidationError("overlay must require native runtime presence and one strict ABI")
+    if any(dep.startswith(runtime + " ") or dep.startswith(runtime + "(") for dep in deps):
+        raise ValidationError("overlay must permit engine packaging revisions")
+    return abis[0]
+
+
 def validate_stage(stage: Path, tag: str, route_file: Path, publish_mode: str = "current") -> None:
     table = routes(route_file)
     family, engine_version, tag_revision, target, route = route_for_tag(tag, table)
@@ -200,6 +223,7 @@ def validate_stage(stage: Path, tag: str, route_file: Path, publish_mode: str = 
     if any(p.suffix != ("." + route["format"]) for p in package_paths):
         raise ValidationError("release mixes package formats or disagrees with route")
     revisions = set()
+    metadata = []
     names = set()
     identities = set()
     for path in package_paths:
@@ -213,7 +237,13 @@ def validate_stage(stage: Path, tag: str, route_file: Path, publish_mode: str = 
             raise ValidationError("release contains duplicate native package identities")
         identities.add(identity)
         names.add(meta["name"])
-        revisions.add(package_revision(meta, family, engine_version, route["format"]))
+        metadata.append((path, meta))
+    if family == "varnish" and names and all(name.startswith("varnish-vmod-") for name in names):
+        abis = {overlay_abi(path, meta, engine_version, route["format"]) for path, meta in metadata}
+        if len(abis) != 1:
+            raise ValidationError("overlay packages require different engine ABIs")
+        return
+    revisions = {package_revision(meta, family, engine_version, route["format"]) for _, meta in metadata}
     if not required_engine_packages(family, route["format"]).issubset(names):
         raise ValidationError("release is missing required engine runtime or development package")
     if revisions != {tag_revision}:
