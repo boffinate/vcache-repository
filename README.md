@@ -8,7 +8,7 @@ The repositories provide signed Debian and RPM packages for Vinyl Cache and addi
 
 Open [Targets](https://packages.boffinate.com/vinyl-cache/#targets) and choose your system, architecture and engine. **Current** follows new releases. To stay on an older build, choose its version and revision under **Releases**. For example, `9.1.0-r4` means engine 9.1.0, package revision 4. Only builds listed there have a fixed repository for that target.
 
-Vinyl VMODs and legacy Varnish VMODs depend on the exact engine build. New Varnish VMODs depend on the official runtime and its strict ABI capability, allowing compatible engine packaging revisions without a VMOD rebuild. Choose the repository that matches your installed engine to add a VMOD without upgrading. A fixed repository keeps that package set and receives no later fixes. Switching repositories does not downgrade installed packages or prevent updates from other configured sources.
+Vinyl VMODs and legacy Varnish VMODs depend on the exact engine build. New Varnish VMODs depend on the official runtime and its strict ABI capability, allowing compatible engine packaging revisions without a VMOD rebuild. Choose the repository that matches your installed engine to add a VMOD without upgrading. Our fixed repositories keep their selected packages and receive no later fixes. A fixed VMOD-only Varnish release can still receive compatible engine packaging revisions from the official repository. Switching repositories does not downgrade installed packages or prevent updates from other configured sources.
 
 Read the [package release notes](CHANGELOG.md) for new or retired packages, compatibility changes, and actions to take before upgrading. Changes marked Unreleased are not yet published.
 
