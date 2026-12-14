@@ -6,10 +6,16 @@ Dated entries describe published changes. Unreleased entries describe planned ch
 
 ## Unreleased
 
-- **Varnish engine provider change planned for `9.1.1-r4`.** Varnish Software will supply the official runtime, SDK and its own VMOD packages. Our Varnish repositories will publish additional VMODs only, using runtime-plus-strict-ABI dependencies and independent VMOD packaging revisions. Compatible upstream engine packaging revisions can then upgrade without rebuilding our VMODs. Existing installations need an explicit migration because our installed engine revision can sort higher than upstream's. Configure both repositories/keys, include all retained VMODs and any SDK in the reviewed downgrade transaction, and replace overlapping packages such as `varnish-vmod-cfg` with official `vmod-cfg`. See [migration instructions](README.md#migrating-an-existing-varnish-installation). Vinyl packaging and historical fixed releases are unchanged. This entry remains Unreleased until the signed repositories are published.
-
 - **Retired: gossip.** We no longer build or track the gossip VMOD because upstream archived the project and we are not maintaining a fork. The source and existing upstream tags remain available. Gossip was already excluded from package builds, so this decision does not change the package set. It does not uninstall an existing package. [Packaging PR 5](https://github.com/boffinate/vcache-packaging/pull/5), merged 2026-10-12.
 - **Updated: redis and cfg for the 9.0 engines.** Upcoming packages for Vinyl Cache 9.0.1 and Varnish Cache 9.0.4 will use redis 23.4 (upstream tag `9.0-23.4`) and cfg 21.3 (tag `9.0-21.3`). The 9.1 engine selections are unchanged. Redis replaces `redis.subnets()` with regexp-based `redis.weights()` and uses `CLUSTER SHARDS` for cluster discovery; review VCL using `redis.subnets()` and your Redis server compatibility before upgrading. Cfg isolates task state between script instances. The affected package names are `vinyl-vmod-redis`, `varnish-vmod-redis`, `vinyl-vmod-cfg`, and `varnish-vmod-cfg`. [Packaging PR 6](https://github.com/boffinate/vcache-packaging/pull/6), merged 2026-10-12. These packages have not been published by that PR.
+
+## 2026-12-14
+
+**Official Varnish engine provider for `9.1.1-r4`.** Signed current and fixed repositories are now available for Debian 13 and Ubuntu 26.04 on amd64 and arm64, and EL10 on x86_64 and aarch64. Varnish Software supplies the runtime, SDK and its own VMODs; our new Varnish releases supply additional VMODs only. All six targets passed native build, runtime and public APT/DNF installation checks. See the [validation results](https://github.com/boffinate/vcache-packaging/blob/main/docs/official-varnish-adoption.md#evidence).
+
+Our VMODs now depend on the runtime and its strict ABI capability, with independent VMOD packaging revisions. Compatible engine packaging revisions can upgrade without rebuilding the VMODs. A fixed VMOD release retains our package set while allowing compatible official engine revisions.
+
+Existing installations need an explicit migration because our engine revision can sort above upstream's, or have the same RPM version with different contents. Configure both repositories and keys, include all retained VMODs and any SDK in the reviewed transaction, and replace overlapping packages such as `varnish-vmod-cfg` with official `vmod-cfg`. Follow the [migration instructions](README.md#migrating-an-existing-varnish-installation). Vinyl packaging and historical fixed releases retain their existing contracts.
 
 ## 2026-12-13
 
