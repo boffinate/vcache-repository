@@ -140,6 +140,8 @@ Official module ownership also changes some package names:
 
 Our `varnish-vmod-cachetag` and other additional VMODs retain their package names. Their new versions identify the engine source, VMOD source and independent VMOD packaging revision; the `rN` repository release identifies the whole published VMOD set. We tested explicit Debian and RPM migrations from our real revision 3 packages to official revision 1, including cachetag upgrade and cfg replacement. See the producer's [adoption and migration notes](https://github.com/boffinate/vcache-packaging/blob/main/docs/official-varnish-adoption.md).
 
+An installed RPM may have the same version as upstream's package. DNF can reinstall the official engine to satisfy the ABI dependency, but that does not replace old upstream-owned VMOD packages automatically. Explicitly review those replacements even when the engine version number stays unchanged. Debian's old revision 1 also needs a downgrade because `-1` sorts above upstream's `-1~trixie`.
+
 ## Updates and removal
 
 To resume updates, repeat setup for the same family and target with `release=` empty. Replace the existing configuration file so that you have only one repository enabled for that family. Check the package release notes before upgrading the engine and its VMODs together.
