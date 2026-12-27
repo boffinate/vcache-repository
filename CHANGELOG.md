@@ -6,14 +6,14 @@ Dated entries describe published changes. Unreleased entries describe planned ch
 
 ## Unreleased
 
-- **Stevedores for 9.1.1 revision 5.** Hogan 0.6.0 ships as `varnish-stevedore-hogan` for Varnish Software's official engine and `vinyl-stevedore-hogan` for Vinyl. Buddy and Fellow ship as `vinyl-stevedore-slash`. If you installed `vinyl-vmod-hogan` or `vinyl-vmod-slash` from an older release, remove it before installing the corresponding new package. The VCL imports and library names stay the same. [Hogan setup](https://github.com/boffinate/stevedore-hogan#3-add-the-vcl-hooks).
-
 - **Retired: gossip.** We no longer build or track the gossip VMOD because upstream archived the project and we are not maintaining a fork. The source and existing upstream tags remain available. Gossip was already excluded from package builds, so this decision does not change the package set. It does not uninstall an existing package. [Packaging PR 5](https://github.com/boffinate/vcache-packaging/pull/5), merged 2026-10-12.
 - **Updated: redis and cfg for the 9.0 engines.** Upcoming packages for Vinyl Cache 9.0.1 and Varnish Cache 9.0.4 will use redis 23.4 (upstream tag `9.0-23.4`) and cfg 21.3 (tag `9.0-21.3`). The 9.1 engine selections are unchanged. Redis replaces `redis.subnets()` with regexp-based `redis.weights()` and uses `CLUSTER SHARDS` for cluster discovery; review VCL using `redis.subnets()` and your Redis server compatibility before upgrading. Cfg isolates task state between script instances. The affected package names are `vinyl-vmod-redis`, `varnish-vmod-redis`, `vinyl-vmod-cfg`, and `varnish-vmod-cfg`. [Packaging PR 6](https://github.com/boffinate/vcache-packaging/pull/6), merged 2026-10-12. These packages have not been published by that PR.
 
 ## 2026-12-27
 
-**Hogan 0.6.0 for Vinyl Cache 9.1.1 revision 4.** The new `vinyl-vmod-hogan` package combines persistent storage and cache tag invalidation. It is available in the [current and fixed Vinyl repositories](https://packages.boffinate.com/vinyl-cache/#targets) for Debian 13 and Ubuntu 26.04 on amd64 and arm64, and Enterprise Linux 10 on x86_64 and aarch64.
+**Stevedores for 9.1.1 revision 5.** Hogan 0.6.0 ships as `varnish-stevedore-hogan` for Varnish Software's official engine and `vinyl-stevedore-hogan` for Vinyl. Buddy and Fellow ship as `vinyl-stevedore-slash`. If you installed `vinyl-vmod-hogan` or `vinyl-vmod-slash` from an older release, remove it before installing the corresponding new package. The VCL imports and library names stay the same. [Hogan setup](https://github.com/boffinate/stevedore-hogan#quick-start) and [signed packages](https://packages.boffinate.com/vinyl-cache/#targets).
+
+**Hogan 0.6.0 for Vinyl Cache 9.1.1 revision 4.** The original `vinyl-vmod-hogan` package combines persistent storage and cache tag invalidation. It remains available in the [fixed revision 4 Vinyl repositories](https://packages.boffinate.com/vinyl-cache/#targets) for Debian 13 and Ubuntu 26.04 on amd64 and arm64, and Enterprise Linux 10 on x86_64 and aarch64.
 
 Upgrade `vinyl-cache` and any installed Vinyl VMODs together. Installing Hogan leaves your storage settings unchanged. To enable it, [configure the storage extension and VCL hooks](https://github.com/boffinate/vcache-packaging#using-hogan-with-vinyl-cache). If you used a development build, switching between storage formats 5 and 6 starts with a cold cache in either direction. [Packaging commit](https://github.com/boffinate/vcache-packaging/commit/37a7e94221a2182b45c0f3c1cf5cadfa66e6036e).
 
