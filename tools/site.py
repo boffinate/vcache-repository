@@ -444,17 +444,17 @@ def install_instructions(fmt: str, engine: str, client: str, default: str = "", 
         refresh = "sudo dnf makecache --refresh"
         install = "sudo dnf install"
         preparation = "instructions for the signing key, DNF prerequisites and EPEL"
-        vmod = f"use the VMOD's name, version, release and architecture in <code>{install} name-version-release.arch</code>."
+        vmod = f"use the package name, version, release and architecture in <code>{install} name-version-release.arch</code>."
     vmod_steps = vmod if fixed else f"use <code>{install}</code> with the package name."
     steps = [
         "<h2>Install</h2>",
         f'<p>Follow the <a href="{home}">{preparation}</a> to prepare your system. Save this <a href="{client}">repository configuration</a> '
         f'as <code>{destination}</code>, replacing any existing configuration for this repository. Refresh the package metadata and install the engine.</p>',
         f"<pre><code>{refresh}\n{install} {html.escape(engine)}</code></pre>",
-        f"<p>To add a VMOD, {vmod_steps}</p>",
+        f"<p>To add a VMOD or stevedore, {vmod_steps}</p>",
     ]
     if official:
-        steps.insert(1, '<p>Varnish Software supplies the engine and SDK; this repository supplies additional VMODs. Install both repository keys using the setup instructions. Existing third-party engine installations need an explicit migration.</p>')
+        steps.insert(1, '<p>Varnish Software supplies the engine and SDK. This repository supplies additional VMODs and stevedores. Install both repository keys using the setup instructions. Existing third-party engine installations need an explicit migration.</p>')
     if fixed:
         switch = "Choose another release above to change versions."
         if default:
@@ -521,7 +521,7 @@ def repository_sections(row: dict, family: str, path: str, versions: list[str], 
             stanzas = parse_packages(inputs.get(key, ""))
             # An unversioned fallback could select a different build from the system distribution.
             expected = version.replace("-r", "-")
-            overlay = family == "varnish" and stanzas and all(stanza.get("Package", "").startswith("varnish-vmod-") for stanza in stanzas)
+            overlay = family == "varnish" and stanzas and all(release.is_extension_package(stanza.get("Package", ""), family) for stanza in stanzas)
             source_version = version.split("-r")[0]
             if overlay and not all(stanza.get("Version", "").startswith(source_version + "+vmod") for stanza in stanzas):
                 raise SiteError(f"overlay source version disagrees with {version}: {key}")
@@ -536,7 +536,7 @@ def repository_sections(row: dict, family: str, path: str, versions: list[str], 
             key = PREFIX + fixed + RPM_INDEX
             index = parse_rpm_index(inputs.get(key, ""), key, files)
             engines = [nvra for nvra in index.values() if nvra["name"] == engine]
-            overlay = family == "varnish" and index and all(item["name"].startswith("varnish-vmod-") for item in index.values())
+            overlay = family == "varnish" and index and all(release.is_extension_package(item["name"], family) for item in index.values())
             if not overlay and len(engines) != 1:
                 raise SiteError(f"RPM index must contain exactly one {engine} package: {key}")
             # The producer's asset filename can differ from the native RPM version.

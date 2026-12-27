@@ -151,9 +151,14 @@ def package_metadata(path: Path, fmt: str) -> dict[str, str]:
     return {"name": values[0], "version": values[1], "release": values[2], "arch": values[3]}
 
 
+def is_extension_package(name: str, family: str) -> bool:
+    # Fixed releases retain the original VMOD names for storage backends.
+    return name.startswith((family + "-vmod-", family + "-stevedore-"))
+
+
 def is_engine_package(name: str, family: str) -> bool:
     prefix = "vinyl-cache" if family == "vinyl" else "varnish"
-    return name == prefix or (name.startswith(prefix + "-") and not name.startswith(family + "-vmod-"))
+    return name == prefix or (name.startswith(prefix + "-") and not is_extension_package(name, family))
 
 
 def required_engine_packages(family: str, fmt: str) -> set[str]:
@@ -190,7 +195,7 @@ def package_revision(meta: dict[str, str], family: str, engine_version: str, fmt
 
 
 def overlay_abi(path: Path, meta: dict, engine_version: str, fmt: str) -> str:
-    if not meta["name"].startswith("varnish-vmod-"):
+    if not is_extension_package(meta["name"], "varnish"):
         raise ValidationError("official-provider release contains an engine or foreign package")
     if fmt == "deb":
         if not re.fullmatch(re.escape(engine_version) + r"\+vmod.+-[1-9][0-9]*", meta["version"]):
@@ -230,7 +235,7 @@ def validate_stage(stage: Path, tag: str, route_file: Path, publish_mode: str = 
         meta = package_metadata(path, route["format"])
         if meta["arch"] != route["arch"]:
             raise ValidationError(f"{path.name}: architecture {meta['arch']} disagrees with route")
-        if not (is_engine_package(meta["name"], family) or meta["name"].startswith(f"{family}-vmod-")):
+        if not (is_engine_package(meta["name"], family) or is_extension_package(meta["name"], family)):
             raise ValidationError(f"{path.name}: package family mismatch")
         identity = (meta["name"], meta["version"], meta["release"], meta["arch"])
         if identity in identities:
@@ -238,7 +243,7 @@ def validate_stage(stage: Path, tag: str, route_file: Path, publish_mode: str = 
         identities.add(identity)
         names.add(meta["name"])
         metadata.append((path, meta))
-    if family == "varnish" and names and all(name.startswith("varnish-vmod-") for name in names):
+    if family == "varnish" and names and all(is_extension_package(name, family) for name in names):
         abis = {overlay_abi(path, meta, engine_version, route["format"]) for path, meta in metadata}
         if len(abis) != 1:
             raise ValidationError("overlay packages require different engine ABIs")

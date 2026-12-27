@@ -98,6 +98,8 @@ def test_revision_order_inputs() -> None:
     expect(release.package_revision(rpm_vmod, "vinyl", "42.3.7", "rpm") == "2", "RPM VMOD revision")
     expect(release.is_engine_package("vinyl-cache-devel", "vinyl"), "Vinyl development package")
     expect(release.is_engine_package("varnish-devel", "varnish"), "Varnish development package")
+    expect(not release.is_engine_package("varnish-stevedore-hogan", "varnish"), "stevedores do not supply the engine")
+    expect(not release.is_extension_package("vinyl-stevedore-slash", "varnish"), "wrong engine family")
     expect(not release.is_engine_package("varnish-vmod-example", "varnish"), "Varnish VMOD is not an engine package")
     wrong_rpm_engine = rpm_engine | {"version": "42.3.8"}
     rejects(lambda: release.package_revision(wrong_rpm_engine, "vinyl", "42.3.7", "rpm"),
@@ -152,12 +154,15 @@ def test_overlay_requires_one_native_abi_without_engine_payloads() -> None:
     original_meta, original_run = release.package_metadata, release._run
     with tempfile.TemporaryDirectory() as directory:
         stage = Path(directory)
-        package = stage / 'varnish-vmod-cachetag_42.3.7+vmod1.2.3-9_amd64.deb'
-        package.write_bytes(b'published VMOD')
-        (stage / 'SHA256SUMS').write_text(f'{release.sha256(package)}  {package.name}\n')
-        fields = dict(name='varnish-vmod-cachetag', version='42.3.7+vmod1.2.3-9', arch='amd64', release='')
+        checksums = []
+        for name in ("varnish-vmod-cachetag", "varnish-stevedore-hogan"):
+            package = stage / f'{name}_42.3.7+vmod1.2.3-9_amd64.deb'
+            package.write_bytes(name.encode())
+            checksums.append(f'{release.sha256(package)}  {package.name}\n')
+        (stage / 'SHA256SUMS').write_text("".join(checksums))
+        fields = dict(version='42.3.7+vmod1.2.3-9', arch='amd64', release='')
         deps = ['varnish, varnishd-abi-' + 'a' * 40]
-        release.package_metadata = lambda path, fmt: fields
+        release.package_metadata = lambda path, fmt: dict(fields, name=path.name.split('_')[0])
         release._run = lambda args: deps[0]
         try:
             tag = 'varnish-42.3.7-r2-debian-13-amd64'
@@ -428,20 +433,24 @@ def test_overlay_pages_do_not_require_engine_payloads() -> None:
     payload = "pool/main/v/varnish-vmod-example/module.deb"
     stanza = f"Package: varnish-vmod-example\nVersion: 42.3.7+vmod1.2.3-9\nArchitecture: amd64\nFilename: {payload}\nSize: 5\n"
     keys = {apt + "dists/stable/InRelease", apt + "vcache-varnish.sources", fixed + payload}
+    keys.add(fixed + payload.replace("varnish-vmod-example", "varnish-stevedore-hogan"))
+    stanza += "\n" + stanza.replace("varnish-vmod-example", "varnish-stevedore-hogan")
     inputs = {site.PREFIX + apt + "current-release": "42.3.7-r2\n", site.PREFIX + fixed + packages: stanza, site.PREFIX + apt + packages: stanza}
     pages = site.repository_sections(dict(format="deb", arch="amd64"), "varnish", apt, ["42.3.7-r2"], keys, {}, inputs)
     expect("Varnish Software supplies the engine" in pages[fixed], "overlay pages explain engine ownership")
     expect("varnish=42.3.7-*" in pages[apt], "initial engine selection permits upstream packaging revisions")
     expect("42.3.7+vmod1.2.3-9" in pages[fixed], "independent module versions are shown")
+    expect("varnish-stevedore-hogan" in pages[apt], "stevedores appear alongside VMODs")
     bad = {**inputs, site.PREFIX + fixed + packages: stanza.replace("42.3.7+vmod", "42.3.8+vmod")}
     raises(lambda: site.repository_sections(dict(format="deb", arch="amd64"), "varnish", apt, ["42.3.7-r2"], keys, {}, bad), site.SiteError, "wrong overlay engine version was displayed")
     rpm = "rpm/varnish/el10-x86_64/"
     fixed = rpm + "releases/42.3.7-r2/"
-    name = "varnish-vmod-example-42.3.7-1.vmod1.2.3.9.el10.x86_64.rpm"
+    name = "varnish-stevedore-hogan-42.3.7-1.vmod1.2.3.9.el10.x86_64.rpm"
     keys = {rpm + "repodata/repomd.xml", "rpm/varnish/vcache-varnish.repo", fixed + "Packages/" + name}
-    tree = site.build_tree([dict(path=fixed + "Packages/" + name, size=5, modified="")])
-    inputs = {site.PREFIX + rpm + "current-release": "42.3.7-r2\n", site.PREFIX + fixed + site.RPM_INDEX: f"{name}\tvarnish-vmod-example\t42.3.7\t1.vmod1.2.3.9.el10\tx86_64\n"}
+    tree = site.build_tree([dict(path=base + "Packages/" + name, size=5, modified="") for base in (fixed, rpm)])
+    inputs = {site.PREFIX + rpm + "current-release": "42.3.7-r2\n", site.PREFIX + fixed + site.RPM_INDEX: f"{name}\tvarnish-stevedore-hogan\t42.3.7\t1.vmod1.2.3.9.el10\tx86_64\n"}
     pages = site.repository_sections(dict(format="rpm", arch="x86_64"), "varnish", rpm, ["42.3.7-r2"], keys, tree, inputs)
+    expect("varnish-stevedore-hogan" in pages[rpm], "RPM stevedore shown")
     expect("Varnish Software supplies the engine" in pages[fixed] and "varnish-42.3.7" in pages[rpm], "RPM overlay pages require no engine asset")
 
 

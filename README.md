@@ -1,6 +1,6 @@
 # Varnish Cache and Vinyl Cache package repository
 
-The repositories provide signed Debian and RPM packages for Vinyl Cache and additional Varnish VMODs. Starting with Varnish `9.1.1-r4`, Varnish Software supplies the engine, SDK and its own VMODs through its official repository; our repository supplies additional VMODs such as cachetag. Earlier fixed Varnish releases retain our source-built engine packages. We publish packages for these systems.
+The repositories provide signed Debian and RPM packages for Vinyl Cache and additional Varnish VMODs and stevedores. Starting with Varnish `9.1.1-r4`, Varnish Software supplies the engine, SDK and its own VMODs through its official repository; our repository supplies additional VMODs such as cachetag. Earlier fixed Varnish releases retain our source-built engine packages. We publish packages for these systems.
 
 - Debian 13 on amd64 and arm64
 - Ubuntu 26.04 on amd64 and arm64
@@ -8,7 +8,9 @@ The repositories provide signed Debian and RPM packages for Vinyl Cache and addi
 
 Open [Targets](https://packages.boffinate.com/vinyl-cache/#targets) and choose your system, architecture and engine. **Current** follows new releases. To stay on an older build, choose its version and revision under **Releases**. For example, `9.1.0-r4` means engine 9.1.0, package revision 4. Only builds listed there have a fixed repository for that target.
 
-Vinyl VMODs and legacy Varnish VMODs depend on the exact engine build. New Varnish VMODs depend on the official runtime and its strict ABI capability, allowing compatible engine packaging revisions without a VMOD rebuild. Choose the repository that matches your installed engine to add a VMOD without upgrading. Our fixed repositories keep their selected packages and receive no later fixes. A fixed VMOD-only Varnish release can still receive compatible engine packaging revisions from the official repository. Switching repositories does not downgrade installed packages or prevent updates from other configured sources.
+Vinyl VMODs and legacy Varnish VMODs depend on the exact engine build. New Varnish VMODs depend on the official runtime and its strict ABI capability, allowing compatible engine packaging revisions without a VMOD rebuild. Choose the repository that matches your installed engine to add a VMOD without upgrading. Our fixed repositories keep their selected packages and receive no later fixes. A fixed Varnish release using the official engine can still receive compatible engine packaging revisions from the official repository. Switching repositories does not downgrade installed packages or prevent updates from other configured sources.
+
+From `9.1.1-r5`, [Hogan](https://github.com/boffinate/stevedore-hogan) is available as `vinyl-stevedore-hogan` and `varnish-stevedore-hogan`. For Buddy and Fellow, install `vinyl-stevedore-slash`. These packages follow the same engine version rules as cachetag. Installation leaves the running service's storage configuration unchanged.
 
 Read the [package release notes](CHANGELOG.md) for new or retired packages, compatibility changes, and actions to take before upgrading. Changes marked Unreleased are not yet published.
 
@@ -62,7 +64,7 @@ The development packages are `vinyl-cache-dev` and `varnish-dev`. VMOD packages 
 
 ~~~sh
 sudo apt-get install -y vinyl-cache-dev vinyl-vmod-cachetag
-apt-cache search '^(vinyl|varnish)-vmod-'
+apt-cache search '^(vinyl|varnish)-(vmod|stevedore)-'
 ~~~
 
 If another repository supplies the same package, check `apt-cache policy PACKAGE` and select the version in the release table with `sudo apt-get install PACKAGE=VERSION`. For example, with the Vinyl `9.1.0-r4` repository enabled, you can install the engine and add cachetag later.
@@ -112,7 +114,7 @@ The development packages are `vinyl-cache-devel` and `varnish-devel`. VMOD packa
 
 ~~~sh
 sudo dnf install -y vinyl-cache-devel vinyl-vmod-cachetag
-dnf search vmod
+dnf search vmod stevedore
 ~~~
 
 With the Vinyl `9.1.0-r4` repository enabled, select the version and release from the package table to install that build and its matching cachetag package.
@@ -124,7 +126,7 @@ sudo dnf install vinyl-vmod-cachetag-1.0.3-1.vinyl9.1.0.4.el10
 
 ## Migrating an existing Varnish installation
 
-Varnish `9.1.1-r4` and later are VMOD-only package sets. Configure both repository keys and download the new Varnish repository configuration before migration. The APT configuration includes the official Varnish source; the RPM configuration includes a separate official repository section. Our RPMs retain package and metadata signature checks. The official RPM repository authenticates its metadata (`repo_gpgcheck=1`) and distributes unsigned individual RPMs (`gpgcheck=0` in that section only).
+Varnish `9.1.1-r4` and later use Varnish Software's engine packages. Configure both repository keys and download the new Varnish repository configuration before migration. The APT configuration includes the official Varnish source; the RPM configuration includes a separate official repository section. Our RPMs retain package and metadata signature checks. The official RPM repository authenticates its metadata (`repo_gpgcheck=1`) and distributes unsigned individual RPMs (`gpgcheck=0` in that section only).
 
 An installed `varnish` revision 3 sorts above official revision 1. A normal upgrade will not perform this migration. Inventory installed `varnish-vmod-*` packages, choose replacements and review the complete native transaction in a maintenance window. APT needs an explicit official engine version and `--allow-downgrades`; DNF needs an explicit engine version and may require `--allowerasing`. Include any installed development package and every retained VMOD in that transaction. Inspect removals before accepting it, review service/configuration differences, and verify VCL imports before restarting.
 
